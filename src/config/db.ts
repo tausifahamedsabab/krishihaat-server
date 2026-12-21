@@ -1,6 +1,6 @@
 import mongoose from "mongoose";
 
-import { env } from "./env";
+import { env } from "./env.js";
 
 const MISSING_MONGODB_URI_MESSAGE =
   "MONGODB_URI is not configured. Set MONGODB_URI in the server environment " +

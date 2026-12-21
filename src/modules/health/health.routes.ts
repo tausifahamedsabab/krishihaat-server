@@ -1,7 +1,7 @@
 import { Router } from "express";
 
-import { isDatabaseConnected } from "../../config/db";
-import { getHealth, getReadiness } from "./health.controller";
+import { isDatabaseConnected } from "../../config/db.js";
+import { getHealth, getReadiness } from "./health.controller.js";
 
 export function createHealthRouter(
   databaseConnected: () => boolean = isDatabaseConnected,

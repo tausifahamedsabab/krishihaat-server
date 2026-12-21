@@ -3,8 +3,8 @@ import { test } from "node:test";
 
 import express from "express";
 
-import { app } from "../src/app";
-import { createHealthRouter } from "../src/modules/health/health.routes";
+import { app } from "../src/app.js";
+import { createHealthRouter } from "../src/modules/health/health.routes.js";
 
 interface HealthBody {
   success: boolean;

@@ -3,8 +3,8 @@ import { test } from "node:test";
 
 import mongoose from "mongoose";
 
-import { connectDatabase } from "../src/config/db";
-import { startServer } from "../src/server";
+import { connectDatabase } from "../src/config/db.js";
+import { startServer } from "../src/server.js";
 
 const FAKE_URI = "mongodb://127.0.0.1:27017/krishihaat-test";
 const originalConnect = mongoose.connect;

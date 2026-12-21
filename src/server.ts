@@ -1,8 +1,9 @@
 import type { Server } from "node:http";
+import { pathToFileURL } from "node:url";
 
-import { app } from "./app";
-import { connectDatabase } from "./config/db";
-import { env } from "./config/env";
+import { app } from "./app.js";
+import { connectDatabase } from "./config/db.js";
+import { env } from "./config/env.js";
 
 export interface StartServerOptions {
   mongodbUri?: string;
@@ -29,7 +30,9 @@ export async function startServer(options: StartServerOptions = {}): Promise<Ser
   });
 }
 
-if (require.main === module) {
+const entryPoint = process.argv[1] ? pathToFileURL(process.argv[1]).href : undefined;
+
+if (entryPoint === import.meta.url) {
   startServer().catch((error: unknown) => {
     const message = error instanceof Error ? error.message : "Unknown error";
     console.error(`Failed to start server: ${message}`);
