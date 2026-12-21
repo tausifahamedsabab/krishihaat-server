@@ -1,3 +1,12 @@
+// Load a local git-ignored `.env` file when one exists (Node's built-in
+// loader; no extra dependency). Real environment variables take precedence
+// because loadEnvFile does not overwrite values that are already set.
+try {
+  process.loadEnvFile();
+} catch {
+  // No local .env file is fine: fall back to the process environment.
+}
+
 const NODE_ENVIRONMENTS = ["development", "test", "production"] as const;
 
 type NodeEnvironment = (typeof NODE_ENVIRONMENTS)[number];
@@ -30,6 +39,27 @@ function parsePort(value: string | undefined): number {
   return port;
 }
 
+function parseClientUrl(value: string | undefined): string {
+  const clientUrl = value?.trim() ?? "";
+
+  if (clientUrl === "") {
+    return "http://localhost:3000";
+  }
+
+  let url: URL;
+  try {
+    url = new URL(clientUrl);
+  } catch {
+    throw new Error("Invalid CLIENT_URL. Expected a valid http(s) URL.");
+  }
+
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error("Invalid CLIENT_URL. Expected a valid http(s) URL.");
+  }
+
+  return clientUrl;
+}
+
 function parseOptionalString(value: string | undefined): string | undefined {
   const trimmed = value?.trim();
   return trimmed ? trimmed : undefined;
@@ -38,9 +68,10 @@ function parseOptionalString(value: string | undefined): string | undefined {
 export const env = {
   nodeEnv: parseNodeEnvironment(process.env.NODE_ENV),
   port: parsePort(process.env.PORT),
-  corsOrigin: parseOptionalString(process.env.CORS_ORIGIN) ?? "http://localhost:3000",
-  // Optional for now: Phase 1 endpoints (e.g. /api/health) must run without
-  // database credentials. Later phases will require this value.
+  clientUrl: parseClientUrl(process.env.CLIENT_URL),
+  // Required to start the server. Enforced by connectDatabase() in
+  // src/config/db.ts so startup fails clearly instead of silently
+  // pretending the database is connected. Never log this value.
   mongodbUri: parseOptionalString(process.env.MONGODB_URI),
 } as const;
 
