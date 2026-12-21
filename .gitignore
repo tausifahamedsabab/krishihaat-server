@@ -1,0 +1,23 @@
+# dependencies
+node_modules/
+
+# build output
+dist/
+*.tsbuildinfo
+
+# environment files (keep the example template)
+.env
+.env.*
+!.env.example
+.env.local
+
+# logs and caches
+*.log
+npm-debug.log*
+.eslintcache
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
