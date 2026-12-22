@@ -124,6 +124,7 @@ async function main(): Promise<void> {
       availableKg: spec.availableKg,
       status: spec.status,
       description: spec.description,
+      imageUrl: spec.imageUrl,
     });
     batchIdByTitle.set(spec.title, String(created._id));
   }
