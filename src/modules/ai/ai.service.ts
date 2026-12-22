@@ -92,6 +92,22 @@ export interface AskAssistantDeps {
   model?: string;
   fetchImpl?: typeof fetch;
   now?: number;
+  timeoutMs?: number;
+}
+
+export const GEMINI_REQUEST_TIMEOUT_MS = 30_000;
+
+function createTimeoutSignal(timeoutMs: number): AbortSignal | undefined {
+  return typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(timeoutMs) : undefined;
+}
+
+function errorName(error: unknown): string {
+  return error instanceof Error ? error.name : "UnknownError";
+}
+
+function sanitizeUpstreamMessage(message: string, apiKey: string): string {
+  const withoutSecret = apiKey ? message.split(apiKey).join("[redacted]") : message;
+  return withoutSecret.replace(/\s+/g, " ").trim().slice(0, 300);
 }
 
 interface GeminiResponseShape {
@@ -135,6 +151,7 @@ export async function askAssistant(
   ];
 
   const fetchImpl = deps.fetchImpl ?? fetch;
+  const timeoutMs = deps.timeoutMs ?? GEMINI_REQUEST_TIMEOUT_MS;
   let response: Response;
   try {
     response = await fetchImpl(
@@ -150,13 +167,35 @@ export async function askAssistant(
           contents,
           generationConfig: { temperature: 0.2, maxOutputTokens: 512 },
         }),
+        signal: createTimeoutSignal(timeoutMs),
       },
     );
-  } catch {
+  } catch (error) {
+    const name = errorName(error);
+    if (name === "TimeoutError" || name === "AbortError") {
+      console.error(
+        `Gemini request timed out: model=${model} timeoutMs=${timeoutMs} error=${name}`,
+      );
+    } else {
+      console.error(`Gemini request failed: model=${model} networkError=${name}`);
+    }
     throw new HttpError(502, "AI assistant is unavailable right now.");
   }
 
   if (!response.ok) {
+    const upstreamBody = (await response.json().catch(() => null)) as
+      | { error?: { status?: unknown; message?: unknown } }
+      | null;
+    const upstreamStatus =
+      typeof upstreamBody?.error?.status === "string" ? upstreamBody.error.status : "UNKNOWN";
+    const upstreamMessage =
+      typeof upstreamBody?.error?.message === "string"
+        ? sanitizeUpstreamMessage(upstreamBody.error.message, apiKey)
+        : "";
+    console.error(
+      `Gemini request failed: model=${model} status=${response.status} upstreamStatus=${upstreamStatus}` +
+        (upstreamMessage ? ` upstreamMessage=${upstreamMessage}` : ""),
+    );
     throw new HttpError(502, "AI assistant is unavailable right now.");
   }
 

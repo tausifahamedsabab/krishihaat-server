@@ -38,8 +38,8 @@ const sslConfig: SslCommerzConfig = {
   ipnUrl: "http://localhost:5000/api/payments/callback/ipn",
 };
 
-function fakeResponse(payload: unknown, ok = true): Response {
-  return { ok, json: async () => payload } as unknown as Response;
+function fakeResponse(payload: unknown, ok = true, status = ok ? 200 : 502): Response {
+  return { ok, status, json: async () => payload } as unknown as Response;
 }
 
 function chain(result: unknown) {
@@ -492,6 +492,166 @@ test("askAssistant fails safely without a key and rate-limits per user", async (
     );
   } finally {
     BatchModel.find = originalFind;
+    resetAiRateLimit();
+  }
+});
+
+function stubBatchesForAi() {
+  const originalFind = BatchModel.find;
+  (BatchModel as unknown as { find: unknown }).find = () => chain([]);
+  return () => {
+    BatchModel.find = originalFind;
+  };
+}
+
+async function captureErrorLogs(run: () => Promise<unknown>): Promise<string> {
+  const originalError = console.error;
+  const logs: string[] = [];
+  console.error = (...args: unknown[]) => {
+    logs.push(args.map(String).join(" "));
+  };
+  try {
+    await run();
+  } finally {
+    console.error = originalError;
+  }
+  return logs.join("\n");
+}
+
+test("upstream 404 (model unavailable) is logged safely and surfaced as generic 502", async () => {
+  const restoreBatches = stubBatchesForAi();
+  resetAiRateLimit();
+
+  try {
+    const logs = await captureErrorLogs(async () => {
+      await assert.rejects(
+        askAssistant(
+          "user-upstream-404",
+          { message: "PROMPTSECRET123 question", history: [] },
+          {
+            apiKey: "FAKESECRETKEY123",
+            model: "gemini-2.0-flash",
+            fetchImpl: (async () =>
+              fakeResponse(
+                { error: { status: "NOT_FOUND", message: "models/gemini-2.0-flash is no longer available" } },
+                false,
+                404,
+              )) as unknown as typeof fetch,
+          },
+        ),
+        /unavailable right now/,
+      );
+    });
+
+    assert.ok(logs.includes("status=404"), logs);
+    assert.ok(logs.includes("NOT_FOUND"), logs);
+    assert.ok(logs.includes("gemini-2.0-flash"), logs);
+    assert.ok(!logs.includes("FAKESECRETKEY123"), "logs must not contain the API key");
+    assert.ok(!logs.includes("PROMPTSECRET123"), "logs must not contain prompt content");
+  } finally {
+    restoreBatches();
+    resetAiRateLimit();
+  }
+});
+
+test("upstream 429 and 503 are logged with their statuses and surfaced as generic 502", async () => {
+  const restoreBatches = stubBatchesForAi();
+  resetAiRateLimit();
+
+  try {
+    for (const upstreamStatus of [429, 503]) {
+      const logs = await captureErrorLogs(async () => {
+        await assert.rejects(
+          askAssistant(
+            `user-upstream-${upstreamStatus}`,
+            { message: "hello", history: [] },
+            {
+              apiKey: "FAKESECRETKEY123",
+              model: "gemini-3.5-flash-lite",
+              fetchImpl: (async () =>
+                fakeResponse(
+                  { error: { status: upstreamStatus === 429 ? "RESOURCE_EXHAUSTED" : "UNAVAILABLE", message: "try later" } },
+                  false,
+                  upstreamStatus,
+                )) as unknown as typeof fetch,
+            },
+          ),
+          /unavailable right now/,
+        );
+      });
+
+      assert.ok(logs.includes(`status=${upstreamStatus}`), logs);
+      assert.ok(!logs.includes("FAKESECRETKEY123"), "logs must not contain the API key");
+    }
+  } finally {
+    restoreBatches();
+    resetAiRateLimit();
+  }
+});
+
+test("network failure is logged by error name only and surfaced as generic 502", async () => {
+  const restoreBatches = stubBatchesForAi();
+  resetAiRateLimit();
+
+  try {
+    const logs = await captureErrorLogs(async () => {
+      await assert.rejects(
+        askAssistant(
+          "user-network",
+          { message: "PROMPTSECRET123 question", history: [] },
+          {
+            apiKey: "FAKESECRETKEY123",
+            fetchImpl: (async () => {
+              throw new TypeError("fetch failed");
+            }) as unknown as typeof fetch,
+          },
+        ),
+        /unavailable right now/,
+      );
+    });
+
+    assert.ok(logs.includes("networkError=TypeError"), logs);
+    assert.ok(!logs.includes("FAKESECRETKEY123"), "logs must not contain the API key");
+    assert.ok(!logs.includes("PROMPTSECRET123"), "logs must not contain prompt content");
+  } finally {
+    restoreBatches();
+    resetAiRateLimit();
+  }
+});
+
+test("request timeout aborts Gemini fetch and is logged without secrets", async () => {
+  const restoreBatches = stubBatchesForAi();
+  resetAiRateLimit();
+
+  try {
+    const logs = await captureErrorLogs(async () => {
+      await assert.rejects(
+        askAssistant(
+          "user-timeout",
+          { message: "PROMPTSECRET123 question", history: [] },
+          {
+            apiKey: "FAKESECRETKEY123",
+            timeoutMs: 20,
+            fetchImpl: ((_url: string, init?: RequestInit) =>
+              new Promise((_resolve, reject) => {
+                const signal = init?.signal;
+                assert.ok(signal, "fetch must receive an abort signal");
+                signal.addEventListener("abort", () => {
+                  reject(signal.reason ?? new Error("aborted"));
+                });
+              })) as unknown as typeof fetch,
+          },
+        ),
+        /unavailable right now/,
+      );
+    });
+
+    assert.ok(logs.includes("timed out"), logs);
+    assert.ok(logs.includes("timeoutMs=20"), logs);
+    assert.ok(!logs.includes("FAKESECRETKEY123"), "logs must not contain the API key");
+    assert.ok(!logs.includes("PROMPTSECRET123"), "logs must not contain prompt content");
+  } finally {
+    restoreBatches();
     resetAiRateLimit();
   }
 });

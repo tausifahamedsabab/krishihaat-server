@@ -94,7 +94,7 @@ export const env = {
   serverPublicUrl: parseBaseUrl(process.env.SERVER_PUBLIC_URL),
   // Gemini — server only.
   geminiApiKey: parseOptionalString(process.env.GEMINI_API_KEY),
-  geminiModel: parseOptionalString(process.env.GEMINI_MODEL) ?? "gemini-2.0-flash",
+  geminiModel: parseOptionalString(process.env.GEMINI_MODEL) ?? "gemini-3.5-flash-lite",
 } as const;
 
 export const isProduction = env.nodeEnv === "production";

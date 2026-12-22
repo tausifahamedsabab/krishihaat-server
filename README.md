@@ -35,7 +35,7 @@ copy .env.example .env        # Windows cmd
 | `SSLCOMMERZ_STORE_ID` / `SSLCOMMERZ_STORE_PASSWORD` | No (payments return 503 until set) | — | SSLCommerz sandbox store credentials (server only) |
 | `SSLCOMMERZ_IS_LIVE` | No | `false` | `true` only with live credentials + explicit approval |
 | `SERVER_PUBLIC_URL` | No (required for payments) | — | Public HTTPS base URL of this API (callbacks + IPN) |
-| `GEMINI_API_KEY` / `GEMINI_MODEL` | No (AI returns 503 until set) | `gemini-2.0-flash` | Gemini API key (server only) + model name |
+| `GEMINI_API_KEY` / `GEMINI_MODEL` | No (AI returns 503 until set) | `gemini-3.5-flash-lite` | Gemini API key (server only) + model name |
 | `IMGBB_API_KEY` | No (uploads return 503 until set) | — | ImgBB API key (server only) |
 | `PORT` | No | `5000` | Port the API listens on |
 | `NODE_ENV` | No | `development` | `development` \| `test` \| `production` |
