@@ -13,6 +13,8 @@ export interface AuthenticatedUser {
   farmName: string | null;
   role: UserRole;
   isVerified: boolean;
+  /** ISO timestamp of the last notification mark-read; server-owned only. */
+  notificationsLastReadAt?: string | null;
 }
 
 export const ALLOWED_PROFILE_FIELDS = [

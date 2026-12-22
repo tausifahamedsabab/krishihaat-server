@@ -14,6 +14,7 @@ export interface UserDocumentFields {
   role: (typeof USER_ROLES)[number];
   isVerified: boolean;
   operatorRejectionReason?: string | null;
+  notificationsLastReadAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -37,6 +38,9 @@ const userSchema = new Schema<UserDocumentFields>(
     role: { type: String, enum: USER_ROLES, required: true, default: "user", index: true },
     isVerified: { type: Boolean, required: true, default: false },
     operatorRejectionReason: { type: String, trim: true, maxlength: 300, default: undefined },
+    // Server-owned only: written exclusively by POST /api/notifications/read.
+    // Never accepted from profile updates or Better Auth additional fields.
+    notificationsLastReadAt: { type: Date, default: undefined },
   },
   {
     collection: "users",
@@ -58,6 +62,9 @@ export function serializeAuthenticatedUser(user: UserLeanDocument): Authenticate
     farmName: user.farmName ?? null,
     role: user.role,
     isVerified: user.isVerified,
+    notificationsLastReadAt: user.notificationsLastReadAt
+      ? new Date(user.notificationsLastReadAt).toISOString()
+      : null,
   };
 }
 
@@ -67,7 +74,7 @@ export async function findAuthUserById(id: string): Promise<AuthenticatedUser | 
   }
 
   const user = (await UserModel.findById(id)
-    .select("name email image phone district address farmName role isVerified")
+    .select("name email image phone district address farmName role isVerified notificationsLastReadAt")
     .lean()) as UserLeanDocument | null;
 
   return user ? serializeAuthenticatedUser(user) : null;

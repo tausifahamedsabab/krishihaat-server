@@ -107,6 +107,23 @@ admins can verify operators / change roles via
 `PATCH /api/users/admin/:id/verify-operator` and
 `PATCH /api/users/admin/:id/role` (admin token required).
 
+## Notifications (derived feed — no extra collection)
+
+`GET /api/notifications/my` (JWT required) returns the caller's latest
+notifications derived on read from orders/payments/batches/users — there
+is deliberately no `notifications` collection (see `DECISIONS.md`).
+Query: `?limit=20&category=order|payment|operator|batch|admin&unread=true`.
+Response `data` contains `notifications` (`id, type, category, title,
+message, createdAt, isRead, actionUrl`) and `summary {total, unread, read}`
+(computed over the full derived feed before filters). Roles see only
+their scoped events: buyers their orders/payments, operators their
+batches' orders/payments/status changes, admins pending operator
+applications and refund-pending/failed payments. `POST
+/api/notifications/read` stamps the caller's `notificationsLastReadAt`
+(server-owned; never settable via profile/Better Auth fields) and returns
+the updated unread count. Historical approval/rejection timing cannot be
+reconstructed from stored records and is therefore not fabricated.
+
 ## External integrations (manual setup — never paste secrets in chat)
 
 - **MongoDB Atlas:** create a cluster, a database user, and allow your IP in

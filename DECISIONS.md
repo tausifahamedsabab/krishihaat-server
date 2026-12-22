@@ -83,6 +83,24 @@ overview numbers come from MongoDB aggregations (`$group`/`$cond`/
 `$dateTrunc`), never from client-side partial lists. Revenue = sum of
 `validated` payment amounts (paid-order totals mirror this).
 
+## Notifications are derived, not stored
+
+Notifications are computed on read from the five application collections —
+there is intentionally **no `notifications` collection** (the assignment
+allows exactly five). `GET /api/notifications/my` derives events from
+orders, payments, batches and pending operator applications scoped by the
+verified JWT identity and database role, with stable ids
+(`<type>:<sourceId>`), newest-first ordering and bounded candidate queries
+(existing user/batch indexes). Read state is a single server-owned
+`notificationsLastReadAt` timestamp on the existing `users` document,
+only ever written by `POST /api/notifications/read` from the verified
+token identity — never via profile updates or Better Auth fields.
+Limitations: only events reliably reconstructable from current records
+are emitted (e.g. payment `initiated` is not an outcome, and operator
+approval/rejection *history* cannot be dated reliably since no timestamp
+is stored for it, so only currently-pending applications surface);
+counts cover the latest bounded candidate window per source.
+
 ## Batch state machine
 
 `Open → Dispatched → Delivered`; `Open → Cancelled` (admin may also cancel

@@ -24,6 +24,7 @@ Status key: ✅ implemented + automated evidence · 🟡 implemented, needs live
 | Responsive UI (1440/768/390/375) | Tailwind breakpoints, mobile dashboards variants, drawer nav | production builds; visual check is manual | 🟡 | owner visual pass on `/design-preview`-equivalent routes |
 | README + env documentation | both repos' `README.md`, `.env.example` files | — | ✅ | — |
 | Deployment readiness | Vercel (client) + Node host (server) instructions in READMEs; exact-origin CORS/trusted origins | production builds | 🟡 not deployed | hosting accounts/domains (manual) |
+| Notifications (derived feed, no sixth collection) | server `modules/notifications/*`; `users.notificationsLastReadAt` | `tests/notifications.test.ts` (role scoping, filters, mark-read, dedupe, empty feed, 401) | ✅ backend (frontend bell wiring is a later client milestone) | — |
 | Git commit minimums (client ≥20, server ≥12) | milestone commits G1→G10 in both repos | `git log` in each repo | 🟡 Server reaches 12 with this correction commit; client is at 14 of 20 — remaining client commits must come from future meaningful work (deployment, E2E, manual-QA fixes), not filler commits | Future milestones |
 
 ## Honest evidence boundaries

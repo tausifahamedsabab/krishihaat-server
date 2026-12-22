@@ -9,6 +9,7 @@ import { aiRouter } from "./modules/ai/ai.routes.js";
 import { batchesRouter } from "./modules/batches/batch.routes.js";
 import { cropsRouter } from "./modules/crops/crop.routes.js";
 import { healthRouter } from "./modules/health/health.routes.js";
+import { notificationsRouter } from "./modules/notifications/notification.routes.js";
 import { ordersRouter } from "./modules/orders/order.routes.js";
 import { paymentsRouter } from "./modules/payments/payment.routes.js";
 import { uploadsRouter } from "./modules/uploads/upload.routes.js";
@@ -41,6 +42,7 @@ app.use("/api/batches", batchesRouter);
 app.use("/api/uploads", uploadsRouter);
 app.use("/api/admin", adminRouter);
 app.use("/api/ai", aiRouter);
+app.use("/api/notifications", notificationsRouter);
 
 app.use(notFoundHandler);
 app.use(errorHandler);
