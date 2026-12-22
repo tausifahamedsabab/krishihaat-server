@@ -3,7 +3,7 @@ import mongoose, { Types } from "mongoose";
 import { HttpError } from "../../common/http-error.js";
 import { CropModel } from "../crops/crop.model.js";
 import { escapeRegExp } from "../crops/crop.service.js";
-import { OrderModel, type OrderType } from "../orders/order.model.js";
+import { OrderModel, type OrderType, type PreorderState } from "../orders/order.model.js";
 import { processPreorderAllocations } from "../orders/preorder.service.js";
 import { PaymentModel } from "../payments/payment.model.js";
 import type { UserRole } from "../users/user.types.js";
@@ -576,6 +576,9 @@ interface OperatorOrderLean {
   totalAmount: number;
   status: string;
   orderType?: OrderType;
+  preorderState?: PreorderState;
+  allocatedAt?: Date | null;
+  allocationExpiresAt?: Date | null;
   delivery: { fullName: string; phone: string; district: string; address: string };
   createdAt: Date;
   updatedAt: Date;
@@ -662,6 +665,10 @@ export async function listBatchOrders(
         status: order.status,
         // Legacy orders without a stored type are preorders.
         orderType: order.orderType ?? "preorder",
+        // Stored preorder queue snapshot - never derived from current stock.
+        preorderState: order.preorderState ?? null,
+        allocatedAt: order.allocatedAt ?? null,
+        allocationExpiresAt: order.allocationExpiresAt ?? null,
         paymentStatus: payment?.status ?? null,
         paymentTranId: payment?.tranId ?? null,
         delivery: order.delivery,

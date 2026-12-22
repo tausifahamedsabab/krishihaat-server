@@ -284,15 +284,19 @@ test("listBatchOrders only exposes buyers of the operator's own batch", async ()
   }
 });
 
-test("listBatchOrders exposes the stored order type and defaults legacy orders to preorder", async () => {
+test("listBatchOrders exposes stored order type and preorder allocation state", async () => {
   const originalFindOne = BatchModel.findOne;
   const originalFind = OrderModel.find;
   const originalCount = OrderModel.countDocuments;
   const originalAggregate = OrderModel.aggregate;
   const originalPaymentFind = PaymentModel.find;
+  const allocatedAt = new Date("2026-12-23T09:00:00Z");
+  const allocationExpiresAt = new Date("2026-12-24T09:00:00Z");
 
+  // The batch has 800 kg available: if the response derived allocation state
+  // from current stock, queued/expired orders would look different.
   (BatchModel as unknown as { findOne: unknown }).findOne = () => chain(fakeBatch());
-  (OrderModel as unknown as { countDocuments: unknown }).countDocuments = async () => 2;
+  (OrderModel as unknown as { countDocuments: unknown }).countDocuments = async () => 5;
   (OrderModel as unknown as { find: unknown }).find = () =>
     chain([
       {
@@ -302,9 +306,53 @@ test("listBatchOrders exposes the stored order type and defaults legacy orders t
         unitPricePerKg: 120,
         deliveryCharge: 60,
         totalAmount: 1260,
-        status: "pending_payment",
+        status: "paid",
         orderType: "normal",
         delivery: { fullName: "Buyer One", phone: "0123456789", district: "Dhaka", address: "House 1" },
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+      {
+        _id: new mongoose.Types.ObjectId("507f1f77bcf86cd799439067"),
+        user: new mongoose.Types.ObjectId("507f1f77bcf86cd799439066"),
+        quantityKg: 5,
+        unitPricePerKg: 120,
+        deliveryCharge: 60,
+        totalAmount: 660,
+        status: "pending_payment",
+        orderType: "preorder",
+        preorderState: "queued",
+        delivery: { fullName: "Buyer Two", phone: "0123456789", district: "Dhaka", address: "House 2" },
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+      {
+        _id: new mongoose.Types.ObjectId("507f1f77bcf86cd799439068"),
+        user: new mongoose.Types.ObjectId("507f1f77bcf86cd799439066"),
+        quantityKg: 5,
+        unitPricePerKg: 120,
+        deliveryCharge: 60,
+        totalAmount: 660,
+        status: "pending_payment",
+        orderType: "preorder",
+        preorderState: "allocated",
+        allocatedAt,
+        allocationExpiresAt,
+        delivery: { fullName: "Buyer Three", phone: "0123456789", district: "Dhaka", address: "House 3" },
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+      {
+        _id: new mongoose.Types.ObjectId("507f1f77bcf86cd799439069"),
+        user: new mongoose.Types.ObjectId("507f1f77bcf86cd799439066"),
+        quantityKg: 5,
+        unitPricePerKg: 120,
+        deliveryCharge: 60,
+        totalAmount: 660,
+        status: "cancelled",
+        orderType: "preorder",
+        preorderState: "expired",
+        delivery: { fullName: "Buyer Four", phone: "0123456789", district: "Dhaka", address: "House 4" },
         createdAt: new Date(),
         updatedAt: new Date(),
       },
@@ -316,8 +364,8 @@ test("listBatchOrders exposes the stored order type and defaults legacy orders t
         deliveryCharge: 60,
         totalAmount: 660,
         status: "paid",
-        // Legacy order: no orderType stored.
-        delivery: { fullName: "Buyer Two", phone: "0123456789", district: "Dhaka", address: "House 2" },
+        // Legacy order: no orderType or preorderState stored.
+        delivery: { fullName: "Buyer Five", phone: "0123456789", district: "Dhaka", address: "House 5" },
         createdAt: new Date(),
         updatedAt: new Date(),
       },
@@ -328,7 +376,18 @@ test("listBatchOrders exposes the stored order type and defaults legacy orders t
   try {
     const result = await listBatchOrders(OPERATOR_ID, BATCH_ID, { page: 1, limit: 10 });
     assert.equal(result.data[0]?.orderType, "normal");
-    assert.equal(result.data[1]?.orderType, "preorder");
+    assert.equal(result.data[0]?.preorderState, null);
+    assert.equal(result.data[0]?.allocatedAt, null);
+    assert.equal(result.data[0]?.allocationExpiresAt, null);
+    // Stored states are returned as-is, never derived from the 800 kg stock.
+    assert.equal(result.data[1]?.preorderState, "queued");
+    assert.equal(result.data[2]?.preorderState, "allocated");
+    assert.equal(result.data[2]?.allocatedAt, allocatedAt);
+    assert.equal(result.data[2]?.allocationExpiresAt, allocationExpiresAt);
+    assert.equal(result.data[3]?.preorderState, "expired");
+    // Legacy orders keep the preorder fallback and no queue state.
+    assert.equal(result.data[4]?.orderType, "preorder");
+    assert.equal(result.data[4]?.preorderState, null);
   } finally {
     BatchModel.findOne = originalFindOne;
     OrderModel.find = originalFind;
