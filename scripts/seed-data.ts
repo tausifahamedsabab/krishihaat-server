@@ -29,6 +29,10 @@ export const SEED_CROPS: SeedCrop[] = [
   { name: "Bogura Dried Chili", category: "Spice", description: "Sun-dried red chilies from Bogura.", imageUrl: "/images/design/dried-chilies-market.webp" },
   { name: "Madhupur Pineapple", category: "Fruit", description: "Sweet Madhupur pineapples, naturally ripened.", imageUrl: "/images/design/pineapple-crate.webp" },
   { name: "Sagor Kola Banana", category: "Fruit", description: "Sweet Sagor Kola bananas from Narsingdi.", imageUrl: "/images/design/banana-basket.webp" },
+  { name: "Cauliflower", category: "Vegetable", description: "Winter cauliflower, mild and firm-headed.", imageUrl: "/images/design/munshiganj-potatoes.webp" },
+  { name: "Cabbage", category: "Vegetable", description: "Winter cabbage from northern Bangladesh.", imageUrl: "/images/design/munshiganj-potatoes.webp" },
+  { name: "Carrot", category: "Vegetable", description: "Winter carrots, sweet and crunchy.", imageUrl: "/images/design/munshiganj-potatoes.webp" },
+  { name: "Radish", category: "Vegetable", description: "Fresh winter radish (mula), crisp and mild.", imageUrl: "/images/design/munshiganj-potatoes.webp" },
 ];
 
 export const SEED_USERS: SeedUser[] = [
@@ -87,6 +91,10 @@ export interface SeedBatchSpec {
  */
 export const SEED_BATCHES: SeedBatchSpec[] = [
   { title: "Bogura Potato, Winter Harvest Lot", cropName: "Organic Potato", operatorEmail: "operator1@krishihaat.demo", district: "Bogura", harvestInDays: 14, pricePerKg: 38, deliveryCharge: 50, minOrderKg: 10, totalKg: 2000, availableKg: 1500, status: "Open", description: "Freshly dug winter potatoes from Bogura — firm, earthy and ideal for everyday cooking.", imageUrl: "/images/design/munshiganj-potatoes.webp" },
+  { title: "Munshiganj Cauliflower, Winter Harvest Lot", cropName: "Cauliflower", operatorEmail: "operator2@krishihaat.demo", district: "Munshiganj", harvestInDays: 16, pricePerKg: 55, deliveryCharge: 50, minOrderKg: 5, totalKg: 600, availableKg: 480, status: "Open", description: "Firm-headed winter cauliflower, cut to order." },
+  { title: "Bogura Cabbage, Winter Harvest Lot", cropName: "Cabbage", operatorEmail: "operator1@krishihaat.demo", district: "Bogura", harvestInDays: 12, pricePerKg: 42, deliveryCharge: 50, minOrderKg: 5, totalKg: 900, availableKg: 720, status: "Open", description: "Compact winter cabbages from Bogura fields." },
+  { title: "Dinajpur Carrot, Winter Harvest Lot", cropName: "Carrot", operatorEmail: "operator2@krishihaat.demo", district: "Dinajpur", harvestInDays: 18, pricePerKg: 48, deliveryCharge: 60, minOrderKg: 5, totalKg: 700, availableKg: 560, status: "Open", description: "Sweet winter carrots, washed and bunched." },
+  { title: "Bogura Radish, Winter Harvest Lot", cropName: "Radish", operatorEmail: "operator1@krishihaat.demo", district: "Bogura", harvestInDays: 10, pricePerKg: 35, deliveryCharge: 40, minOrderKg: 5, totalKg: 800, availableKg: 640, status: "Open", description: "Crisp winter radish (mula), harvested young and tender." },
   { title: "Naogaon Chinigura Aromatic Rice", cropName: "Chinigura Aromatic Rice", operatorEmail: "operator2@krishihaat.demo", district: "Naogaon", harvestInDays: 25, pricePerKg: 145, deliveryCharge: 60, minOrderKg: 5, totalKg: 1200, availableKg: 1000, status: "Open", description: "Freshly milled fine-grain aromatic Chinigura rice from the Aman harvest.", imageUrl: "/images/design/chinigura-rice-sack.webp" },
   { title: "Bogura Dried Chili, Sun-Cured Lot", cropName: "Bogura Dried Chili", operatorEmail: "operator1@krishihaat.demo", district: "Bogura", harvestInDays: 9, pricePerKg: 320, deliveryCharge: 40, minOrderKg: 2, totalKg: 300, availableKg: 210, status: "Open", description: "Sun-cured red chilies, dried through the winter season.", imageUrl: "/images/design/dried-chilies-market.webp" },
   { title: "Madhupur Pineapple Orchard Lot", cropName: "Madhupur Pineapple", operatorEmail: "operator2@krishihaat.demo", district: "Tangail", harvestInDays: 16, pricePerKg: 95, deliveryCharge: 60, minOrderKg: 5, totalKg: 600, availableKg: 480, status: "Open", description: "Winter-ripened Madhupur pineapples, sweet and fragrant.", imageUrl: "/images/design/pineapple-crate.webp" },

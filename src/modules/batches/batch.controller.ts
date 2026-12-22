@@ -36,6 +36,8 @@ export async function listPublic(req: Request, res: Response, next: NextFunction
       category: typeof req.query.category === "string" ? req.query.category : undefined,
       district: typeof req.query.district === "string" ? req.query.district : undefined,
       status: typeof req.query.status === "string" ? req.query.status : undefined,
+      crop: typeof req.query.crop === "string" ? req.query.crop : undefined,
+      cropId: typeof req.query.cropId === "string" ? req.query.cropId : undefined,
       sort: typeof req.query.sort === "string" ? req.query.sort : undefined,
       page,
       limit,

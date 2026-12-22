@@ -617,6 +617,8 @@ export async function listPublicBatches(options: {
   category?: string;
   district?: string;
   status?: string;
+  crop?: string;
+  cropId?: string;
   sort?: string;
   page: number;
   limit: number;
@@ -645,12 +647,56 @@ export async function listPublicBatches(options: {
     ];
   }
 
+  // Exact-crop filtering (footer product links): by cropId when it resolves
+  // to a real crop, otherwise by anchored case-insensitive crop name.
+  // Unknown ids/names safely yield an empty page, never an error.
+  let cropClause: Record<string, unknown> | null = null;
+  if (options.cropId) {
+    if (!mongoose.Types.ObjectId.isValid(options.cropId)) {
+      return {
+        data: [],
+        pagination: { page: options.page, limit: options.limit, total: 0, totalPages: 1 },
+      };
+    }
+    const cropDoc = (await CropModel.findById(options.cropId)
+      .select("name")
+      .lean()) as { _id: Types.ObjectId; name: string } | null;
+    if (!cropDoc) {
+      return {
+        data: [],
+        pagination: { page: options.page, limit: options.limit, total: 0, totalPages: 1 },
+      };
+    }
+    cropClause = {
+      $or: [
+        { crop: cropDoc._id },
+        { cropName: { $regex: `^${escapeRegExp(cropDoc.name)}$`, $options: "i" } },
+      ],
+    };
+  } else if (options.crop?.trim()) {
+    cropClause = {
+      cropName: { $regex: `^${escapeRegExp(options.crop.trim())}$`, $options: "i" },
+    };
+  }
+
+  let finalFilter: Record<string, unknown> = filter;
+  if (cropClause) {
+    const qOrClause = filter.$or as unknown[] | undefined;
+    if (qOrClause) {
+      const baseFilter = { ...filter };
+      delete baseFilter.$or;
+      finalFilter = { $and: [baseFilter, cropClause, { $or: qOrClause }] };
+    } else {
+      finalFilter = { ...filter, ...cropClause };
+    }
+  }
+
   const sort = PUBLIC_SORTS[options.sort ?? "harvestDate:asc"] ?? { harvestDate: 1 as const };
   const skip = (options.page - 1) * options.limit;
 
   const [total, batches] = await Promise.all([
-    BatchModel.countDocuments(filter),
-    BatchModel.find(filter)
+    BatchModel.countDocuments(finalFilter),
+    BatchModel.find(finalFilter)
       .sort(sort)
       .skip(skip)
       .limit(options.limit)

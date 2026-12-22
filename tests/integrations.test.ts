@@ -10,6 +10,7 @@ import {
 } from "../src/modules/ai/ai.service.js";
 import { BatchModel } from "../src/modules/batches/batch.model.js";
 import { listPublicBatches } from "../src/modules/batches/batch.service.js";
+import { CropModel } from "../src/modules/crops/crop.model.js";
 import { OrderModel } from "../src/modules/orders/order.model.js";
 import { PaymentModel } from "../src/modules/payments/payment.model.js";
 import {
@@ -653,5 +654,97 @@ test("request timeout aborts Gemini fetch and is logged without secrets", async 
   } finally {
     restoreBatches();
     resetAiRateLimit();
+  }
+});
+
+test("exact crop filter matches only the named crop, combined with district and search", async () => {
+  const originalFind = BatchModel.find;
+  const originalCount = BatchModel.countDocuments;
+  const capturedFilters: Record<string, unknown>[] = [];
+
+  (BatchModel as unknown as { find: unknown }).find = (filter: Record<string, unknown>) => {
+    capturedFilters.push(filter);
+    return chain([]);
+  };
+  (BatchModel as unknown as { countDocuments: unknown }).countDocuments = async () => 0;
+
+  try {
+    await listPublicBatches({ crop: "Organic Potato", page: 1, limit: 9 });
+    let serialized = JSON.stringify(capturedFilters[0]);
+    assert.ok(serialized.includes("Organic Potato"), serialized);
+    assert.ok(!serialized.includes('"category"'), "crop filter must not fall back to broad category");
+
+    await listPublicBatches({ crop: "Organic Potato", district: "Bogura", page: 1, limit: 9 });
+    serialized = JSON.stringify(capturedFilters[1]);
+    assert.ok(serialized.includes("Organic Potato"), serialized);
+    assert.ok(serialized.includes("Bogura"), serialized);
+
+    await listPublicBatches({ crop: "Organic Potato", q: "winter", page: 1, limit: 9 });
+    serialized = JSON.stringify(capturedFilters[2]);
+    assert.ok(serialized.includes("$and"), serialized);
+    assert.ok(serialized.includes("winter"), serialized);
+    assert.ok(serialized.includes("Organic Potato"), serialized);
+  } finally {
+    BatchModel.find = originalFind;
+    BatchModel.countDocuments = originalCount;
+  }
+});
+
+test("unknown cropId returns a safe empty page without querying batches", async () => {
+  const originalFind = BatchModel.find;
+  const originalCropFindById = CropModel.findById;
+  let batchFindCalled = false;
+
+  (BatchModel as unknown as { find: unknown }).find = () => {
+    batchFindCalled = true;
+    return chain([]);
+  };
+  (CropModel as unknown as { findById: unknown }).findById = () => ({
+    select: () => ({ lean: async () => null }),
+  });
+
+  try {
+    const unknownId = await listPublicBatches({
+      cropId: "507f1f77bcf86cd799439099",
+      page: 1,
+      limit: 9,
+    });
+    assert.equal(unknownId.pagination.total, 0);
+    assert.deepEqual(unknownId.data, []);
+    assert.equal(batchFindCalled, false);
+
+    const malformed = await listPublicBatches({ cropId: "not-an-id", page: 1, limit: 9 });
+    assert.equal(malformed.pagination.total, 0);
+    assert.equal(batchFindCalled, false);
+  } finally {
+    BatchModel.find = originalFind;
+    CropModel.findById = originalCropFindById;
+  }
+});
+
+test("known cropId resolves to an exact crop clause", async () => {
+  const originalFind = BatchModel.find;
+  const originalCount = BatchModel.countDocuments;
+  const originalCropFindById = CropModel.findById;
+  const cropObjectId = new mongoose.Types.ObjectId("507f1f77bcf86cd799439077");
+  let capturedFilter: Record<string, unknown> | null = null;
+
+  (CropModel as unknown as { findById: unknown }).findById = () => ({
+    select: () => ({ lean: async () => ({ _id: cropObjectId, name: "Organic Potato" }) }),
+  });
+  (BatchModel as unknown as { find: unknown }).find = (filter: Record<string, unknown>) => {
+    capturedFilter = filter;
+    return chain([]);
+  };
+  (BatchModel as unknown as { countDocuments: unknown }).countDocuments = async () => 0;
+
+  try {
+    await listPublicBatches({ cropId: String(cropObjectId), page: 1, limit: 9 });
+    const serialized = JSON.stringify(capturedFilter);
+    assert.ok(serialized.includes("Organic Potato"), serialized);
+  } finally {
+    BatchModel.find = originalFind;
+    BatchModel.countDocuments = originalCount;
+    CropModel.findById = originalCropFindById;
   }
 });
