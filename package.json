@@ -10,7 +10,7 @@
     "start": "node dist/server.js",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
-    "test": "node --import tsx --test tests/health.test.ts tests/db.test.ts tests/auth.test.ts tests/buyer.test.ts",
+    "test": "node --import tsx --test tests/health.test.ts tests/db.test.ts tests/auth.test.ts tests/buyer.test.ts tests/operator.test.ts",
     "admin:bootstrap": "tsx scripts/promote-admin.ts"
   },
   "dependencies": {

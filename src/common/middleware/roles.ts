@@ -26,6 +26,23 @@ export function verifyOperator(req: Request, res: Response, next: NextFunction):
   next();
 }
 
+export function verifyOperatorOrAdmin(req: Request, res: Response, next: NextFunction): void {
+  if (!req.user) {
+    res.status(401).json({ success: false, message: "Unauthorized" });
+    return;
+  }
+
+  const isAdmin = req.user.role === "admin";
+  const isVerifiedOperator = req.user.role === "operator" && req.user.isVerified;
+
+  if (!isAdmin && !isVerifiedOperator) {
+    forbidden(res, "Verified operator or admin access required");
+    return;
+  }
+
+  next();
+}
+
 export function verifyAdmin(req: Request, res: Response, next: NextFunction): void {
   if (!req.user) {
     res.status(401).json({ success: false, message: "Unauthorized" });

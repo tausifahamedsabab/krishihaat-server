@@ -85,6 +85,8 @@ export const env = {
   // Google OAuth (optional: provider is only enabled when both are set).
   googleClientId: parseOptionalString(process.env.GOOGLE_CLIENT_ID),
   googleClientSecret: parseOptionalString(process.env.GOOGLE_CLIENT_SECRET),
+  // Image hosting (ImgBB) — server only. Uploads return 503 until set.
+  imgbbApiKey: parseOptionalString(process.env.IMGBB_API_KEY),
 } as const;
 
 export const isProduction = env.nodeEnv === "production";

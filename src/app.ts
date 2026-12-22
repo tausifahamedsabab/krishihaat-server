@@ -4,9 +4,12 @@ import express from "express";
 import { errorHandler, notFoundHandler } from "./common/middleware/error-handler.js";
 import { env } from "./config/env.js";
 import { authHandler } from "./modules/auth/auth.routes.js";
+import { batchesRouter } from "./modules/batches/batch.routes.js";
+import { cropsRouter } from "./modules/crops/crop.routes.js";
 import { healthRouter } from "./modules/health/health.routes.js";
 import { ordersRouter } from "./modules/orders/order.routes.js";
 import { paymentsRouter } from "./modules/payments/payment.routes.js";
+import { uploadsRouter } from "./modules/uploads/upload.routes.js";
 import { usersRouter } from "./modules/users/user.routes.js";
 
 export const app = express();
@@ -30,6 +33,9 @@ app.use("/api/health", healthRouter);
 app.use("/api/users", usersRouter);
 app.use("/api/orders", ordersRouter);
 app.use("/api/payments", paymentsRouter);
+app.use("/api/crops", cropsRouter);
+app.use("/api/batches", batchesRouter);
+app.use("/api/uploads", uploadsRouter);
 
 app.use(notFoundHandler);
 app.use(errorHandler);

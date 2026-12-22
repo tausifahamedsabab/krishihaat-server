@@ -1,0 +1,674 @@
+import mongoose, { Types } from "mongoose";
+
+import { HttpError } from "../../common/http-error.js";
+import { CropModel } from "../crops/crop.model.js";
+import { escapeRegExp } from "../crops/crop.service.js";
+import { OrderModel } from "../orders/order.model.js";
+import { PaymentModel } from "../payments/payment.model.js";
+import { BATCH_STATUSES, BatchModel, type BatchDocumentFields, type BatchStatus } from "./batch.model.js";
+
+export { escapeRegExp };
+
+interface BatchLean extends BatchDocumentFields {
+  _id: Types.ObjectId;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+interface PopulatedCropLean {
+  _id: Types.ObjectId;
+  name: string;
+  category: string;
+  isActive: boolean;
+}
+
+export function serializeBatch(batch: BatchLean) {
+  const cropValue = batch.crop as unknown as PopulatedCropLean | Types.ObjectId;
+  const populatedCrop =
+    cropValue && typeof cropValue === "object" && "_id" in cropValue
+      ? (cropValue as PopulatedCropLean)
+      : null;
+
+  return {
+    id: String(batch._id),
+    title: batch.title,
+    crop: populatedCrop
+      ? { id: String(populatedCrop._id), name: populatedCrop.name }
+      : { id: String(cropValue), name: batch.cropName },
+    cropName: batch.cropName,
+    category: batch.category,
+    district: batch.district,
+    harvestDate: batch.harvestDate,
+    pricePerKg: batch.pricePerKg,
+    deliveryCharge: batch.deliveryCharge,
+    minOrderKg: batch.minOrderKg,
+    totalKg: batch.totalKg,
+    availableKg: batch.availableKg,
+    soldKg: Math.max(0, batch.totalKg - batch.availableKg),
+    status: batch.status,
+    farmName: batch.farmName,
+    farmVerified: batch.farmVerified,
+    imageUrl: batch.imageUrl ?? null,
+    description: batch.description ?? null,
+    operatorId: String(batch.operator),
+    createdAt: batch.createdAt,
+    updatedAt: batch.updatedAt,
+  };
+}
+
+const CROP_POPULATE_FIELDS = "name category isActive";
+
+function requiredString(body: Record<string, unknown>, field: string, maxLength: number): string {
+  const value = body[field];
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new HttpError(400, `Field "${field}" is required.`);
+  }
+  const trimmed = value.trim();
+  if (trimmed.length > maxLength) throw new HttpError(400, `Field "${field}" is too long.`);
+  return trimmed;
+}
+
+function optionalString(body: Record<string, unknown>, field: string, maxLength: number): string | undefined {
+  const value = body[field];
+  if (value === undefined || value === null || value === "") return undefined;
+  if (typeof value !== "string") throw new HttpError(400, `Field "${field}" must be a string.`);
+  const trimmed = value.trim();
+  if (trimmed.length > maxLength) throw new HttpError(400, `Field "${field}" is too long.`);
+  if (!trimmed) return undefined;
+  return trimmed;
+}
+
+function parsePositiveNumber(body: Record<string, unknown>, field: string): number {
+  const value = body[field];
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    throw new HttpError(400, `Field "${field}" must be a positive number.`);
+  }
+  return value;
+}
+
+function parseWholeKg(body: Record<string, unknown>, field: string): number {
+  const value = parsePositiveNumber(body, field);
+  if (!Number.isInteger(value)) {
+    throw new HttpError(400, `Field "${field}" must be a whole number of kilograms.`);
+  }
+  return value;
+}
+
+function parseHarvestDate(value: unknown): Date {
+  const date = value instanceof Date ? value : new Date(String(value));
+  if (Number.isNaN(date.getTime())) {
+    throw new HttpError(400, "Harvest date must be a valid date.");
+  }
+  const startOfToday = Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate());
+  const harvestDay = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
+  if (harvestDay < startOfToday) {
+    throw new HttpError(400, "Harvest date cannot be in the past.");
+  }
+  return date;
+}
+
+function validateImageUrl(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  if (!/^https?:\/\//i.test(value) && !value.startsWith("/")) {
+    throw new HttpError(400, "Image URL must be an http(s) URL or a site-relative path.");
+  }
+  return value;
+}
+
+export interface CreateBatchInput {
+  cropId: string;
+  title: string;
+  description?: string;
+  district: string;
+  harvestDate: Date;
+  totalKg: number;
+  pricePerKg: number;
+  minOrderKg: number;
+  deliveryCharge: number;
+  imageUrl?: string;
+}
+
+export function parseCreateBatchInput(body: Record<string, unknown>): CreateBatchInput {
+  const cropId = requiredString(body, "cropId", 40);
+  if (!mongoose.Types.ObjectId.isValid(cropId)) {
+    throw new HttpError(400, "cropId must be a valid crop identifier.");
+  }
+
+  const deliveryCharge = body.deliveryCharge === undefined ? 0 : body.deliveryCharge;
+  if (typeof deliveryCharge !== "number" || !Number.isFinite(deliveryCharge) || deliveryCharge < 0) {
+    throw new HttpError(400, "Delivery charge must be zero or greater.");
+  }
+
+  const input: CreateBatchInput = {
+    cropId,
+    title: requiredString(body, "title", 160),
+    description: optionalString(body, "description", 2000),
+    district: requiredString(body, "district", 80),
+    harvestDate: parseHarvestDate(body.harvestDate),
+    totalKg: parseWholeKg(body, "totalKg"),
+    pricePerKg: parsePositiveNumber(body, "pricePerKg"),
+    minOrderKg: parseWholeKg(body, "minOrderKg"),
+    deliveryCharge,
+    imageUrl: validateImageUrl(optionalString(body, "imageUrl", 500)),
+  };
+
+  if (input.minOrderKg > input.totalKg) {
+    throw new HttpError(400, "Minimum order quantity cannot exceed total quantity.");
+  }
+
+  return input;
+}
+
+export async function createBatchForOperator(
+  operator: { id: string; farmName: string | null; name: string },
+  input: CreateBatchInput,
+) {
+  const crop = (await CropModel.findById(input.cropId).lean()) as {
+    _id: Types.ObjectId;
+    name: string;
+    category: string;
+    isActive: boolean;
+  } | null;
+
+  if (!crop) {
+    throw new HttpError(404, "Crop not found.");
+  }
+  if (!crop.isActive) {
+    throw new HttpError(422, "This crop is inactive and cannot be used for a new batch.");
+  }
+
+  const created = await BatchModel.create({
+    title: input.title,
+    crop: crop._id,
+    cropName: crop.name,
+    category: crop.category,
+    operator: operator.id,
+    farmName: operator.farmName ?? operator.name,
+    farmVerified: true,
+    district: input.district,
+    harvestDate: input.harvestDate,
+    pricePerKg: input.pricePerKg,
+    deliveryCharge: input.deliveryCharge,
+    minOrderKg: input.minOrderKg,
+    totalKg: input.totalKg,
+    availableKg: input.totalKg,
+    status: "Open",
+    imageUrl: input.imageUrl,
+    description: input.description,
+  });
+
+  return serializeBatch(created.toObject() as BatchLean);
+}
+
+async function findOwnBatchLean(operatorId: string, batchId: string): Promise<BatchLean | null> {
+  if (!mongoose.Types.ObjectId.isValid(batchId)) return null;
+  return (await BatchModel.findOne({ _id: batchId, operator: operatorId })
+    .populate("crop", CROP_POPULATE_FIELDS)
+    .lean()) as BatchLean | null;
+}
+
+export async function getOwnBatch(operatorId: string, batchId: string) {
+  const batch = await findOwnBatchLean(operatorId, batchId);
+  return batch ? serializeBatch(batch) : null;
+}
+
+export async function listOwnBatches(
+  operatorId: string,
+  options: { page: number; limit: number; status?: string; q?: string },
+) {
+  const filter: Record<string, unknown> = { operator: operatorId };
+
+  if (options.status) {
+    if (!(BATCH_STATUSES as readonly string[]).includes(options.status)) {
+      throw new HttpError(400, `Status must be one of: ${BATCH_STATUSES.join(", ")}.`);
+    }
+    filter.status = options.status;
+  }
+  if (options.q) {
+    filter.title = { $regex: escapeRegExp(options.q), $options: "i" };
+  }
+
+  const skip = (options.page - 1) * options.limit;
+  const [total, batches] = await Promise.all([
+    BatchModel.countDocuments(filter),
+    BatchModel.find(filter)
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(options.limit)
+      .populate("crop", CROP_POPULATE_FIELDS)
+      .lean(),
+  ]);
+
+  return {
+    data: (batches as unknown as BatchLean[]).map(serializeBatch),
+    pagination: {
+      page: options.page,
+      limit: options.limit,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / options.limit)),
+    },
+  };
+}
+
+export async function updateOwnBatch(
+  operatorId: string,
+  batchId: string,
+  body: Record<string, unknown>,
+) {
+  const batch = await findOwnBatchLean(operatorId, batchId);
+  if (!batch) {
+    throw new HttpError(404, "Batch not found.");
+  }
+  if (batch.status !== "Open") {
+    throw new HttpError(409, "Only open batches can be edited.");
+  }
+
+  const updates: Record<string, unknown> = {};
+  if (body.title !== undefined) updates.title = requiredString(body, "title", 160);
+  if (body.description !== undefined) updates.description = optionalString(body, "description", 2000) ?? null;
+  if (body.district !== undefined) updates.district = requiredString(body, "district", 80);
+  if (body.harvestDate !== undefined) updates.harvestDate = parseHarvestDate(body.harvestDate);
+  if (body.pricePerKg !== undefined) updates.pricePerKg = parsePositiveNumber(body, "pricePerKg");
+  if (body.deliveryCharge !== undefined) {
+    const value = body.deliveryCharge;
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+      throw new HttpError(400, "Delivery charge must be zero or greater.");
+    }
+    updates.deliveryCharge = value;
+  }
+  if (body.imageUrl !== undefined) {
+    updates.imageUrl = validateImageUrl(optionalString(body, "imageUrl", 500)) ?? null;
+  }
+  if (body.totalKg !== undefined) updates.totalKg = parseWholeKg(body, "totalKg");
+  if (body.minOrderKg !== undefined) updates.minOrderKg = parseWholeKg(body, "minOrderKg");
+
+  if (body.cropId !== undefined) {
+    const cropId = requiredString(body, "cropId", 40);
+    if (!mongoose.Types.ObjectId.isValid(cropId)) {
+      throw new HttpError(400, "cropId must be a valid crop identifier.");
+    }
+    const crop = (await CropModel.findById(cropId).lean()) as { _id: Types.ObjectId; name: string; category: string; isActive: boolean } | null;
+    if (!crop) throw new HttpError(404, "Crop not found.");
+    if (!crop.isActive) throw new HttpError(422, "This crop is inactive and cannot be used for a batch.");
+    updates.crop = crop._id;
+    updates.cropName = crop.name;
+    updates.category = crop.category;
+  }
+
+  const nextTotalKg = (updates.totalKg as number | undefined) ?? batch.totalKg;
+  const nextMinOrderKg = (updates.minOrderKg as number | undefined) ?? batch.minOrderKg;
+  const soldKg = Math.max(0, batch.totalKg - batch.availableKg);
+
+  if (nextMinOrderKg > nextTotalKg) {
+    throw new HttpError(422, "Minimum order quantity cannot exceed total quantity.");
+  }
+  if (nextTotalKg < soldKg) {
+    throw new HttpError(422, `Total quantity cannot be reduced below the ${soldKg} kg already sold.`);
+  }
+  if (updates.totalKg !== undefined) {
+    updates.availableKg = nextTotalKg - soldKg;
+  }
+
+  if (Object.keys(updates).length === 0) {
+    throw new HttpError(400, "No editable fields were provided.");
+  }
+
+  const updated = (await BatchModel.findOneAndUpdate(
+    { _id: batchId, operator: operatorId, status: "Open" },
+    { $set: updates },
+    { returnDocument: "after" },
+  )
+    .populate("crop", CROP_POPULATE_FIELDS)
+    .lean()) as BatchLean | null;
+
+  if (!updated) {
+    throw new HttpError(409, "This batch can no longer be edited.");
+  }
+
+  return serializeBatch(updated);
+}
+
+export async function deleteOwnBatch(operatorId: string, batchId: string): Promise<void> {
+  const batch = await findOwnBatchLean(operatorId, batchId);
+  if (!batch) {
+    throw new HttpError(404, "Batch not found.");
+  }
+
+  const blockingOrder = await OrderModel.exists({
+    batch: batch._id,
+    status: { $in: ["pending_payment", "paid"] },
+  });
+  if (blockingOrder) {
+    throw new HttpError(409, "Batches with pending or paid orders cannot be deleted.");
+  }
+
+  const deleted = await BatchModel.findOneAndDelete({ _id: batchId, operator: operatorId }).lean();
+  if (!deleted) {
+    throw new HttpError(404, "Batch not found.");
+  }
+}
+
+const ALLOWED_TRANSITIONS: Record<BatchStatus, BatchStatus[]> = {
+  Open: ["Dispatched", "Cancelled"],
+  Dispatched: ["Delivered"],
+  Delivered: [],
+  Cancelled: [],
+};
+
+export function parseBatchStatus(value: unknown): BatchStatus {
+  if (typeof value !== "string" || !(BATCH_STATUSES as readonly string[]).includes(value)) {
+    throw new HttpError(400, `Status must be one of: ${BATCH_STATUSES.join(", ")}.`);
+  }
+  return value as BatchStatus;
+}
+
+export function assertBatchTransition(current: BatchStatus, target: BatchStatus): void {
+  if (!ALLOWED_TRANSITIONS[current].includes(target)) {
+    throw new HttpError(409, `Batch cannot move from ${current} to ${target}.`);
+  }
+}
+
+async function handleBatchCancellationEffects(batchId: Types.ObjectId): Promise<void> {
+  await OrderModel.updateMany(
+    { batch: batchId, status: "pending_payment" },
+    { $set: { status: "cancelled" } },
+  );
+
+  const paidOrders = await OrderModel.find({ batch: batchId, status: "paid" })
+    .select("_id")
+    .lean();
+  const paidOrderIds = (paidOrders as unknown as { _id: Types.ObjectId }[]).map((order) => order._id);
+
+  if (paidOrderIds.length > 0) {
+    await OrderModel.updateMany(
+      { _id: { $in: paidOrderIds } },
+      { $set: { status: "refund_pending" } },
+    );
+    await PaymentModel.updateMany(
+      { order: { $in: paidOrderIds }, status: "validated" },
+      { $set: { status: "refund_pending" } },
+    );
+  }
+}
+
+export async function transitionBatchStatus(
+  batchId: string,
+  targetStatus: BatchStatus,
+  operatorId?: string,
+) {
+  if (!mongoose.Types.ObjectId.isValid(batchId)) {
+    throw new HttpError(404, "Batch not found.");
+  }
+
+  const filter: Record<string, unknown> = { _id: batchId };
+  if (operatorId) filter.operator = operatorId;
+
+  const batch = (await BatchModel.findOne(filter).lean()) as BatchLean | null;
+  if (!batch) {
+    throw new HttpError(404, "Batch not found.");
+  }
+
+  assertBatchTransition(batch.status, targetStatus);
+
+  const updated = (await BatchModel.findOneAndUpdate(
+    { ...filter, status: batch.status },
+    { $set: { status: targetStatus } },
+    { returnDocument: "after" },
+  )
+    .populate("crop", CROP_POPULATE_FIELDS)
+    .lean()) as BatchLean | null;
+
+  if (!updated) {
+    throw new HttpError(409, "Batch status was changed concurrently. Please refresh.");
+  }
+
+  if (targetStatus === "Cancelled") {
+    await handleBatchCancellationEffects(updated._id);
+  }
+
+  return serializeBatch(updated);
+}
+
+interface OperatorOrderLean {
+  _id: Types.ObjectId;
+  user: { _id: Types.ObjectId; name: string; email: string; phone?: string | null } | Types.ObjectId;
+  quantityKg: number;
+  unitPricePerKg: number;
+  deliveryCharge: number;
+  totalAmount: number;
+  status: string;
+  delivery: { fullName: string; phone: string; district: string; address: string };
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export async function listBatchOrders(
+  operatorId: string,
+  batchId: string,
+  options: { page: number; limit: number },
+) {
+  const batch = await findOwnBatchLean(operatorId, batchId);
+  if (!batch) {
+    throw new HttpError(404, "Batch not found.");
+  }
+
+  const skip = (options.page - 1) * options.limit;
+  const filter = { batch: batch._id };
+  const [total, orders, summaryRows] = await Promise.all([
+    OrderModel.countDocuments(filter),
+    OrderModel.find(filter)
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(options.limit)
+      .populate("user", "name email phone")
+      .lean(),
+    OrderModel.aggregate([
+      { $match: filter },
+      {
+        $group: {
+          _id: null,
+          totalOrders: { $sum: 1 },
+          totalQuantityKg: { $sum: "$quantityKg" },
+          pendingOrders: { $sum: { $cond: [{ $eq: ["$status", "pending_payment"] }, 1, 0] } },
+          paidOrders: { $sum: { $cond: [{ $eq: ["$status", "paid"] }, 1, 0] } },
+          paidRevenue: { $sum: { $cond: [{ $eq: ["$status", "paid"] }, "$totalAmount", 0] } },
+        },
+      },
+    ]),
+  ]);
+
+  const orderIds = (orders as unknown as OperatorOrderLean[]).map((order) => order._id);
+  const payments =
+    orderIds.length > 0
+      ? ((await PaymentModel.find({ order: { $in: orderIds } })
+          .select("order tranId amount currency status")
+          .lean()) as unknown as {
+          order: Types.ObjectId;
+          tranId?: string | null;
+          amount: number;
+          currency: string;
+          status: string;
+        }[])
+      : [];
+  const paymentByOrderId = new Map(payments.map((payment) => [String(payment.order), payment]));
+
+  const summary = summaryRows[0] as
+    | { totalOrders: number; totalQuantityKg: number; pendingOrders: number; paidOrders: number; paidRevenue: number }
+    | undefined;
+
+  return {
+    batch: serializeBatch(batch),
+    summary: {
+      totalOrders: summary?.totalOrders ?? 0,
+      totalQuantityKg: summary?.totalQuantityKg ?? 0,
+      pendingOrders: summary?.pendingOrders ?? 0,
+      paidOrders: summary?.paidOrders ?? 0,
+      paidRevenue: summary?.paidRevenue ?? 0,
+    },
+    data: (orders as unknown as OperatorOrderLean[]).map((order) => {
+      const buyer = order.user as OperatorOrderLean["user"] & { name?: string; email?: string; phone?: string | null };
+      const payment = paymentByOrderId.get(String(order._id));
+      return {
+        id: String(order._id),
+        buyer: {
+          id: String((buyer as { _id?: Types.ObjectId })._id ?? order.user),
+          name: buyer.name ?? order.delivery.fullName,
+          email: buyer.email ?? null,
+          phone: buyer.phone ?? order.delivery.phone,
+        },
+        quantityKg: order.quantityKg,
+        unitPricePerKg: order.unitPricePerKg,
+        deliveryCharge: order.deliveryCharge,
+        totalAmount: order.totalAmount,
+        status: order.status,
+        paymentStatus: payment?.status ?? null,
+        paymentTranId: payment?.tranId ?? null,
+        delivery: order.delivery,
+        createdAt: order.createdAt,
+        updatedAt: order.updatedAt,
+      };
+    }),
+    pagination: {
+      page: options.page,
+      limit: options.limit,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / options.limit)),
+    },
+  };
+}
+
+export async function getOperatorStats(operatorId: string) {
+  const operatorObjectId = new mongoose.Types.ObjectId(operatorId);
+
+  const [batchStats] = await BatchModel.aggregate([
+    { $match: { operator: operatorObjectId } },
+    {
+      $group: {
+        _id: null,
+        totalBatches: { $sum: 1 },
+        openBatches: {
+          $sum: { $cond: [{ $and: [{ $eq: ["$status", "Open"] }, { $gt: ["$availableKg", 0] }] }, 1, 0] },
+        },
+        soldOutBatches: {
+          $sum: { $cond: [{ $and: [{ $eq: ["$status", "Open"] }, { $eq: ["$availableKg", 0] }] }, 1, 0] },
+        },
+        dispatchedBatches: { $sum: { $cond: [{ $eq: ["$status", "Dispatched"] }, 1, 0] } },
+        deliveredBatches: { $sum: { $cond: [{ $eq: ["$status", "Delivered"] }, 1, 0] } },
+        cancelledBatches: { $sum: { $cond: [{ $eq: ["$status", "Cancelled"] }, 1, 0] } },
+      },
+    },
+  ]);
+
+  const ownBatchIds = (await BatchModel.find({ operator: operatorObjectId })
+    .select("_id")
+    .lean()) as unknown as { _id: Types.ObjectId }[];
+
+  const [orderStats] = await OrderModel.aggregate([
+    { $match: { batch: { $in: ownBatchIds.map((batch) => batch._id) } } },
+    {
+      $group: {
+        _id: null,
+        totalOrders: { $sum: 1 },
+        pendingOrders: { $sum: { $cond: [{ $eq: ["$status", "pending_payment"] }, 1, 0] } },
+        paidRevenue: { $sum: { $cond: [{ $eq: ["$status", "paid"] }, "$totalAmount", 0] } },
+      },
+    },
+  ]);
+
+  // Revenue definition: sum of totals for orders in "paid" status only.
+  // An order only reaches "paid" after a validated server-to-server payment,
+  // so pending/failed/cancelled/refund_pending orders are excluded.
+  const validatedRevenue = orderStats?.paidRevenue ?? 0;
+
+  const recentBatches = (await BatchModel.find({ operator: operatorObjectId })
+    .sort({ createdAt: -1 })
+    .limit(5)
+    .populate("crop", CROP_POPULATE_FIELDS)
+    .lean()) as unknown as BatchLean[];
+
+  return {
+    totalBatches: batchStats?.totalBatches ?? 0,
+    openBatches: batchStats?.openBatches ?? 0,
+    soldOutBatches: batchStats?.soldOutBatches ?? 0,
+    dispatchedBatches: batchStats?.dispatchedBatches ?? 0,
+    deliveredBatches: batchStats?.deliveredBatches ?? 0,
+    cancelledBatches: batchStats?.cancelledBatches ?? 0,
+    totalOrders: orderStats?.totalOrders ?? 0,
+    pendingOrders: orderStats?.pendingOrders ?? 0,
+    paidRevenue: orderStats?.paidRevenue ?? 0,
+    validatedRevenue,
+    recentBatches: recentBatches.map(serializeBatch),
+  };
+}
+
+const PUBLIC_SORTS: Record<string, Record<string, 1 | -1>> = {
+  "harvestDate:asc": { harvestDate: 1 },
+  "harvestDate:desc": { harvestDate: -1 },
+  "pricePerKg:asc": { pricePerKg: 1 },
+  "pricePerKg:desc": { pricePerKg: -1 },
+};
+
+export async function listPublicBatches(options: {
+  q?: string;
+  category?: string;
+  district?: string;
+  status?: string;
+  sort?: string;
+  page: number;
+  limit: number;
+}) {
+  const filter: Record<string, unknown> = {};
+
+  if (options.status === "SoldOut") {
+    filter.status = "Open";
+    filter.availableKg = 0;
+  } else if (options.status) {
+    if (!(BATCH_STATUSES as readonly string[]).includes(options.status)) {
+      throw new HttpError(400, `Status must be one of: ${BATCH_STATUSES.join(", ")}, SoldOut.`);
+    }
+    filter.status = options.status;
+  } else {
+    filter.status = { $in: ["Open", "Dispatched"] };
+  }
+
+  if (options.category) filter.category = options.category;
+  if (options.district) filter.district = options.district;
+  if (options.q) {
+    const pattern = escapeRegExp(options.q);
+    filter.$or = [
+      { title: { $regex: pattern, $options: "i" } },
+      { cropName: { $regex: pattern, $options: "i" } },
+    ];
+  }
+
+  const sort = PUBLIC_SORTS[options.sort ?? "harvestDate:asc"] ?? { harvestDate: 1 as const };
+  const skip = (options.page - 1) * options.limit;
+
+  const [total, batches] = await Promise.all([
+    BatchModel.countDocuments(filter),
+    BatchModel.find(filter)
+      .sort(sort)
+      .skip(skip)
+      .limit(options.limit)
+      .populate("crop", CROP_POPULATE_FIELDS)
+      .lean(),
+  ]);
+
+  return {
+    data: (batches as unknown as BatchLean[]).map(serializeBatch),
+    pagination: {
+      page: options.page,
+      limit: options.limit,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / options.limit)),
+    },
+  };
+}
+
+export async function getPublicBatchById(id: string) {
+  if (!mongoose.Types.ObjectId.isValid(id)) return null;
+  const batch = (await BatchModel.findById(id)
+    .populate("crop", CROP_POPULATE_FIELDS)
+    .lean()) as BatchLean | null;
+  return batch ? serializeBatch(batch) : null;
+}

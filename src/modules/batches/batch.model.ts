@@ -8,8 +8,10 @@ export interface BatchDocumentFields {
   title: string;
   crop: mongoose.Types.ObjectId;
   cropName: string;
+  category: string;
   operator: mongoose.Types.ObjectId;
   farmName: string;
+  farmVerified: boolean;
   district: string;
   harvestDate: Date;
   pricePerKg: number;
@@ -27,8 +29,10 @@ const batchSchema = new Schema<BatchDocumentFields>(
     title: { type: String, required: true, trim: true, maxlength: 160 },
     crop: { type: Schema.Types.ObjectId, ref: "Crop", required: true, index: true },
     cropName: { type: String, required: true, trim: true },
+    category: { type: String, required: true, trim: true },
     operator: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
     farmName: { type: String, required: true, trim: true },
+    farmVerified: { type: Boolean, required: true, default: false },
     district: { type: String, required: true, trim: true },
     harvestDate: { type: Date, required: true },
     pricePerKg: { type: Number, required: true, min: 0 },
