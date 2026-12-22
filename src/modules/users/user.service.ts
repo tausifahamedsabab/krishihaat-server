@@ -55,7 +55,22 @@ function assertValidUserId(id: string): void {
 }
 
 export async function updateOwnProfile(userId: string, body: Record<string, unknown>) {
-  const updates = pickAllowedProfileUpdates(body);
+  const updates: Record<string, unknown> = pickAllowedProfileUpdates(body);
+
+  // A non-empty farmName marks a pending operator application for a
+  // non-verified user. Changing farmName (e.g. reapplying after a
+  // rejection) starts a fresh application, so any previous rejection
+  // reason is cleared. Unrelated profile saves keep the reason.
+  if (updates.farmName !== undefined) {
+    const current = (await UserModel.findById(userId)
+      .select("farmName")
+      .lean()) as { farmName?: string | null } | null;
+    const nextFarmName = typeof updates.farmName === "string" ? updates.farmName : null;
+    if (!current || (current.farmName ?? null) !== nextFarmName) {
+      updates.operatorRejectionReason = null;
+    }
+  }
+
   const updated = (await UserModel.findByIdAndUpdate(userId, { $set: updates }, {
     returnDocument: "after",
   }).lean()) as UserLeanDocument | null;

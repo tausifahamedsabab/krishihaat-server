@@ -13,6 +13,13 @@ export interface AuthenticatedUser {
   farmName: string | null;
   role: UserRole;
   isVerified: boolean;
+  /**
+   * Admin-set reason from the most recent operator rejection.
+   * Exposed only to the account owner via the self-profile API
+   * and to admins in the admin user list; never in
+   * public batch/order payloads.
+   */
+  operatorRejectionReason?: string | null;
   /** ISO timestamp of the last notification mark-read; server-owned only. */
   notificationsLastReadAt?: string | null;
 }

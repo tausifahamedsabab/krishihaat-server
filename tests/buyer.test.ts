@@ -270,3 +270,96 @@ test("updateOwnProfile never writes role or isVerified", async () => {
     UserModel.findByIdAndUpdate = originalUpdate;
   }
 });
+
+test("updateOwnProfile clears the operator rejection reason when farmName changes", async () => {
+  const originalFindById = UserModel.findById;
+  const originalFindByIdAndUpdate = UserModel.findByIdAndUpdate;
+  let capturedUpdate: Record<string, unknown> | null = null;
+
+  (UserModel as unknown as { findById: unknown }).findById = () => ({
+    select: () => ({
+      lean: async () => ({ farmName: "Old Farm" }),
+    }),
+  });
+  (UserModel as unknown as { findByIdAndUpdate: unknown }).findByIdAndUpdate = (
+    _id: string,
+    update: Record<string, unknown>,
+  ) => {
+    capturedUpdate = update;
+    return {
+      lean: async () => ({
+        _id: new mongoose.Types.ObjectId(USER_ID),
+        name: "Buyer",
+        email: "buyer@example.com",
+        image: null,
+        phone: null,
+        district: null,
+        address: null,
+        farmName: "New Farm",
+        role: "user",
+        isVerified: false,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }),
+    };
+  };
+
+  try {
+    const updated = await updateOwnProfile(USER_ID, { farmName: "New Farm" });
+    assert.equal(updated.name, "Buyer");
+    assert.equal(updated.operatorRejectionReason, null);
+    const setClause = (capturedUpdate as unknown as { $set: Record<string, unknown> }).$set;
+    assert.equal(setClause.operatorRejectionReason, null);
+  } finally {
+    UserModel.findById = originalFindById;
+    UserModel.findByIdAndUpdate = originalFindByIdAndUpdate;
+  }
+});
+
+test("updateOwnProfile keeps the operator rejection reason when farmName is unchanged", async () => {
+  const originalFindById = UserModel.findById;
+  const originalFindByIdAndUpdate = UserModel.findByIdAndUpdate;
+  let capturedUpdate: Record<string, unknown> | null = null;
+
+  (UserModel as unknown as { findById: unknown }).findById = () => ({
+    select: () => ({
+      lean: async () => ({ farmName: "Old Farm" }),
+    }),
+  });
+  (UserModel as unknown as { findByIdAndUpdate: unknown }).findByIdAndUpdate = (
+    _id: string,
+    update: Record<string, unknown>,
+  ) => {
+    capturedUpdate = update;
+    return {
+      lean: async () => ({
+        _id: new mongoose.Types.ObjectId(USER_ID),
+        name: "Buyer",
+        email: "buyer@example.com",
+        image: null,
+        phone: null,
+        district: null,
+        address: null,
+        farmName: "Old Farm",
+        role: "user",
+        isVerified: false,
+        operatorRejectionReason: "Group is not eligible for operator access",
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }),
+    };
+  };
+
+  try {
+    const updated = await updateOwnProfile(USER_ID, {
+      farmName: "Old Farm",
+      address: "House 1, Road 2",
+    });
+    assert.equal(updated.operatorRejectionReason, "Group is not eligible for operator access");
+    const setClause = (capturedUpdate as unknown as { $set: Record<string, unknown> }).$set;
+    assert.equal(setClause.operatorRejectionReason, undefined);
+  } finally {
+    UserModel.findById = originalFindById;
+    UserModel.findByIdAndUpdate = originalFindByIdAndUpdate;
+  }
+});

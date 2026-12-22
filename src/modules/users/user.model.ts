@@ -62,6 +62,7 @@ export function serializeAuthenticatedUser(user: UserLeanDocument): Authenticate
     farmName: user.farmName ?? null,
     role: user.role,
     isVerified: user.isVerified,
+    operatorRejectionReason: user.operatorRejectionReason ?? null,
     notificationsLastReadAt: user.notificationsLastReadAt
       ? new Date(user.notificationsLastReadAt).toISOString()
       : null,
@@ -74,7 +75,10 @@ export async function findAuthUserById(id: string): Promise<AuthenticatedUser | 
   }
 
   const user = (await UserModel.findById(id)
-    .select("name email image phone district address farmName role isVerified notificationsLastReadAt")
+    .select(
+      "name email image phone district address farmName role isVerified " +
+        "operatorRejectionReason notificationsLastReadAt",
+    )
     .lean()) as UserLeanDocument | null;
 
   return user ? serializeAuthenticatedUser(user) : null;
