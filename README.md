@@ -32,6 +32,11 @@ copy .env.example .env        # Windows cmd
 | `BETTER_AUTH_SECRET` | **Yes — server refuses to start without it** | — | Long random secret (generate locally; also encrypts JWT signing keys) |
 | `BETTER_AUTH_URL` | **Yes — server refuses to start without it** | — | Public base URL of this API, e.g. `http://localhost:5000` |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | No (both needed for Google sign-in) | — | Google OAuth Web client credentials |
+| `SSLCOMMERZ_STORE_ID` / `SSLCOMMERZ_STORE_PASSWORD` | No (payments return 503 until set) | — | SSLCommerz sandbox store credentials (server only) |
+| `SSLCOMMERZ_IS_LIVE` | No | `false` | `true` only with live credentials + explicit approval |
+| `SERVER_PUBLIC_URL` | No (required for payments) | — | Public HTTPS base URL of this API (callbacks + IPN) |
+| `GEMINI_API_KEY` / `GEMINI_MODEL` | No (AI returns 503 until set) | `gemini-2.0-flash` | Gemini API key (server only) + model name |
+| `IMGBB_API_KEY` | No (uploads return 503 until set) | — | ImgBB API key (server only) |
 | `PORT` | No | `5000` | Port the API listens on |
 | `NODE_ENV` | No | `development` | `development` \| `test` \| `production` |
 | `CLIENT_URL` | No | `http://localhost:3000` | Public URL of the web client, used for CORS and Better Auth trusted origins |
@@ -102,6 +107,63 @@ admins can verify operators / change roles via
 `PATCH /api/users/admin/:id/verify-operator` and
 `PATCH /api/users/admin/:id/role` (admin token required).
 
+## External integrations (manual setup — never paste secrets in chat)
+
+- **MongoDB Atlas:** create a cluster, a database user, and allow your IP in
+  Network Access. Put the SRV URI (with database name, e.g. `/krishihaat`)
+  in your local `.env` only.
+- **SSLCommerz (sandbox):** obtain sandbox store ID/password from
+  SSLCommerz, set `SSLCOMMERZ_*` + `SERVER_PUBLIC_URL` to a public HTTPS URL
+  reachable by the gateway (IPN cannot reach `localhost` — use your deployed
+  staging URL or a tunnel for local callback tests). Payment flow:
+  `POST /api/payments/initiate` (buyer token) → gateway → callbacks at
+  `/api/payments/callback/{success,fail,cancel,ipn}` → server-to-server
+  validation → atomic stock decrement. `refund_pending` payments are
+  preserved for manual refund handling; this codebase does not execute
+  automatic gateway refunds.
+- **Gemini:** create a key in Google AI Studio, set `GEMINI_API_KEY`
+  (+ optional `GEMINI_MODEL`). The assistant answers only from live open
+  batches fetched server-side. Without a key the endpoint returns 503.
+- **ImgBB:** set `IMGBB_API_KEY`; batch/crop images are uploaded through
+  `POST /api/uploads/image` (verified operator/admin only) and stored as
+  URLs — never base64 in MongoDB.
+
+## Seed data (development only)
+
+```bash
+npm run seed
+```
+
+Creates demo crops (9), two verified operators + a buyer (password
+`Demo1234`, see `scripts/seed-data.ts`), 11 batches across
+Open/sold-out/Dispatched/Delivered/Cancelled, and paid orders with
+validated payment records — all scoped to the demo accounts/titles, safe
+to rerun, and refused in production unless `ALLOW_PROD_SEED=true`.
+
+## API summary
+
+| Area | Endpoints |
+|---|---|
+| Health | `GET /api/health`, `GET /api/health/ready` |
+| Auth (Better Auth) | `/api/auth/*` (sign-up/in/out, `token`, `jwks`, Google callback) |
+| Users | `GET/PATCH /api/users/me`, `GET /api/users/me/stats`, admin list/detail/role/verify |
+| Crops | `GET /api/crops` (public active), admin CRUD under `/api/crops` + `/manage` |
+| Batches | public `GET /api/batches[/:id]`, operator `POST/PATCH/DELETE /api/batches[/mine…]`, admin `/api/batches/admin/*` |
+| Orders | `POST/GET /api/orders`, `GET /api/orders/:id` (buyer, own only) |
+| Payments | `POST /api/payments/initiate`, callbacks, buyer list/detail, admin `/api/payments/admin/*` |
+| AI | `POST /api/ai/chat` (authenticated buyer) |
+| Uploads | `POST /api/uploads/image` (verified operator/admin) |
+| Admin stats | `GET /api/admin/stats` |
+
+## Deployment
+
+Client → Vercel (root directory `client/`). Server → any Node ≥20.19 host
+running `npm run build` + `npm start` with the env table above set in the
+host's secret store. Production cookies work best when the client and API
+share a registrable domain (e.g. `app.` + `api.` subdomains, same-site);
+cross-site deployments need `SameSite=None; Secure` review. Nothing is
+deployed or switched to SSLCommerz live mode without explicit approval.
+
 ## Scripts
 
 | Command | Description |
@@ -113,6 +175,7 @@ admins can verify operators / change roles via
 | `npm run typecheck` | TypeScript type check (source + tests) |
 | `npm test` | Run automated tests (Node test runner; MongoDB mocked — no Atlas credentials required) |
 | `npm run admin:bootstrap -- <email>` | Trusted one-time first-admin promotion (see Authentication) |
+| `npm run seed` | Seed development demo data (see Seed data) |
 
 ## Project structure
 

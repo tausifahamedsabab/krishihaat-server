@@ -82,6 +82,11 @@ export function createAuth(options: CreateAuthOptions) {
         enabled: false,
       },
     },
+    rateLimit: {
+      enabled: true,
+      window: 60,
+      max: 100,
+    },
     ...(googleEnabled
       ? {
           socialProviders: {

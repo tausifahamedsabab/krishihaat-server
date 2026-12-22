@@ -20,7 +20,9 @@ export function errorHandler(
     return;
   }
 
-  console.error(err);
+  // Log only the error name: messages from drivers/libraries can embed
+  // connection details and must never reach logs or responses.
+  console.error(`Unhandled error: ${err.name}`);
   res.status(500).json({
     success: false,
     message: "Internal server error",

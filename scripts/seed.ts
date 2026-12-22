@@ -1,0 +1,193 @@
+import { pathToFileURL } from "node:url";
+
+import { getAuth, initializeAuth } from "../src/config/auth.js";
+import { connectDatabase } from "../src/config/db.js";
+import { env } from "../src/config/env.js";
+import { BatchModel } from "../src/modules/batches/batch.model.js";
+import { CropModel, normalizeCropName } from "../src/modules/crops/crop.model.js";
+import { OrderModel } from "../src/modules/orders/order.model.js";
+import { PaymentModel } from "../src/modules/payments/payment.model.js";
+import { UserModel, type UserLeanDocument } from "../src/modules/users/user.model.js";
+import {
+  SEED_BATCHES,
+  SEED_CROPS,
+  SEED_PASSWORD,
+  SEED_PAID_ORDERS,
+  SEED_USERS,
+  seedBatchHarvestDate,
+  type SeedUser,
+} from "./seed-data.js";
+
+/**
+ * Idempotent development seed: safe to rerun (existing demo users, crops by
+ * normalized name, batches by title, and paid orders by tranId are skipped).
+ * Refuses to run in production unless ALLOW_PROD_SEED=true is set locally.
+ */
+async function ensureSeedUser(seedUser: SeedUser) {
+  const email = seedUser.email.toLowerCase();
+
+  let existing = (await UserModel.findOne({ email }).lean()) as UserLeanDocument | null;
+  if (!existing) {
+    const auth = getAuth();
+    const result = await auth.api.signUpEmail({
+      body: {
+        name: seedUser.name,
+        email,
+        password: SEED_PASSWORD,
+        phone: seedUser.phone,
+        district: seedUser.district,
+        address: seedUser.address,
+        farmName: seedUser.farmName,
+      },
+    });
+    existing = (await UserModel.findOne({ email }).lean()) as UserLeanDocument | null;
+    if (!existing && result.user?.id) {
+      existing = (await UserModel.findById(result.user.id).lean()) as UserLeanDocument | null;
+    }
+  }
+
+  if (!existing) {
+    throw new Error(`Failed to create seed user ${email}`);
+  }
+
+  await UserModel.findByIdAndUpdate(existing._id, {
+    $set: { role: seedUser.role, isVerified: seedUser.isVerified, farmName: seedUser.farmName },
+  });
+
+  return existing;
+}
+
+async function main(): Promise<void> {
+  if (env.nodeEnv === "production" && process.env.ALLOW_PROD_SEED !== "true") {
+    console.error("Refusing to seed a production database. Set ALLOW_PROD_SEED=true locally only if you really mean it.");
+    process.exit(1);
+  }
+
+  await connectDatabase();
+  initializeAuth();
+
+  const cropIdByName = new Map<string, string>();
+  for (const crop of SEED_CROPS) {
+    const nameLower = normalizeCropName(crop.name);
+    const existing = await CropModel.findOne({ nameLower }).lean();
+    const saved =
+      existing ??
+      (await CropModel.create({
+        name: crop.name,
+        nameLower,
+        category: crop.category,
+        description: crop.description,
+        imageUrl: crop.imageUrl,
+        isActive: true,
+      }));
+    cropIdByName.set(crop.name, String(saved._id));
+  }
+  console.log(`Crops ready: ${cropIdByName.size}`);
+
+  const userIdByEmail = new Map<string, string>();
+  for (const seedUser of SEED_USERS) {
+    const user = await ensureSeedUser(seedUser);
+    userIdByEmail.set(seedUser.email.toLowerCase(), String(user._id));
+  }
+  console.log(`Users ready: ${userIdByEmail.size} (demo password is in scripts/seed-data.ts — development only)`);
+
+  const batchIdByTitle = new Map<string, string>();
+  const batchSpecByTitle = new Map(SEED_BATCHES.map((spec) => [spec.title, spec] as const));
+
+  for (const spec of SEED_BATCHES) {
+    const existing = await BatchModel.findOne({ title: spec.title }).lean();
+    if (existing) {
+      batchIdByTitle.set(spec.title, String(existing._id));
+      continue;
+    }
+
+    const cropId = cropIdByName.get(spec.cropName);
+    const operatorId = userIdByEmail.get(spec.operatorEmail);
+    if (!cropId || !operatorId) {
+      throw new Error(`Missing crop/operator seed dependency for batch "${spec.title}"`);
+    }
+
+    const created = await BatchModel.create({
+      title: spec.title,
+      crop: cropId,
+      cropName: spec.cropName,
+      category: SEED_CROPS.find((crop) => crop.name === spec.cropName)?.category ?? "Other",
+      operator: operatorId,
+      farmName: SEED_USERS.find((user) => user.email === spec.operatorEmail)?.farmName ?? "Seed Farm",
+      farmVerified: true,
+      district: spec.district,
+      harvestDate: seedBatchHarvestDate(spec),
+      pricePerKg: spec.pricePerKg,
+      deliveryCharge: spec.deliveryCharge,
+      minOrderKg: spec.minOrderKg,
+      totalKg: spec.totalKg,
+      availableKg: spec.availableKg,
+      status: spec.status,
+      description: spec.description,
+    });
+    batchIdByTitle.set(spec.title, String(created._id));
+  }
+  console.log(`Batches ready: ${batchIdByTitle.size}`);
+
+  const buyerId = userIdByEmail.get("buyer@krishihaat.demo");
+  if (!buyerId) {
+    throw new Error("Seed buyer user is missing.");
+  }
+
+  let createdOrders = 0;
+  for (const paidOrder of SEED_PAID_ORDERS) {
+    const existingPayment = await PaymentModel.findOne({ tranId: paidOrder.tranId }).lean();
+    if (existingPayment) {
+      continue;
+    }
+
+    const spec = batchSpecByTitle.get(paidOrder.batchTitle);
+    const batchId = batchIdByTitle.get(paidOrder.batchTitle);
+    if (!spec || !batchId) {
+      throw new Error(`Seed paid order references unknown batch "${paidOrder.batchTitle}"`);
+    }
+
+    const totalAmount = paidOrder.quantityKg * spec.pricePerKg + spec.deliveryCharge;
+    const order = await OrderModel.create({
+      user: buyerId,
+      batch: batchId,
+      quantityKg: paidOrder.quantityKg,
+      unitPricePerKg: spec.pricePerKg,
+      deliveryCharge: spec.deliveryCharge,
+      totalAmount,
+      status: "paid",
+      delivery: {
+        fullName: "Demo Buyer",
+        phone: "01700000003",
+        district: "Dhaka",
+        address: "Banani, Dhaka",
+      },
+    });
+
+    await PaymentModel.create({
+      order: order._id,
+      user: buyerId,
+      amount: totalAmount,
+      currency: "BDT",
+      tranId: paidOrder.tranId,
+      gatewayValidationId: `SEED-VAL-${paidOrder.tranId}`,
+      status: "validated",
+      validatedAt: new Date(),
+    });
+    createdOrders += 1;
+  }
+
+  console.log(`Seed complete. Paid orders created this run: ${createdOrders}.`);
+  console.log("Demo logins (development only): buyer@krishihaat.demo / operator1@krishihaat.demo / operator2@krishihaat.demo — password in scripts/seed-data.ts");
+  process.exit(0);
+}
+
+const entryPoint = process.argv[1] ? pathToFileURL(process.argv[1]).href : undefined;
+
+if (entryPoint === import.meta.url) {
+  main().catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : "Unknown error";
+    console.error(`Seed failed: ${message}`);
+    process.exit(1);
+  });
+}
