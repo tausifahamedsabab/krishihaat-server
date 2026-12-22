@@ -1,7 +1,19 @@
 import mongoose, { Types } from "mongoose";
 
 import { HttpError } from "../../common/http-error.js";
+import { BatchModel } from "../batches/batch.model.js";
+import { OrderModel } from "../orders/order.model.js";
+import { UserModel, type UserLeanDocument } from "../users/user.model.js";
 import { PAYMENT_STATUSES, PaymentModel, type PaymentStatus } from "./payment.model.js";
+import {
+  evaluateValidation,
+  generateTranId,
+  getSslCommerzConfig,
+  initiateSslSession,
+  validateWithGateway,
+  type SslCommerzConfig,
+  type SslCommerzOverrides,
+} from "./sslcommerz.service.js";
 
 interface PopulatedOrderLean {
   _id: Types.ObjectId;
@@ -187,6 +199,241 @@ export async function getAdminPaymentById(paymentId: string) {
     .lean()) as AdminPaymentLean | null;
 
   return payment ? serializeAdminPayment(payment) : null;
+}
+
+export interface PaymentProcessingDeps {
+  fetchImpl?: typeof fetch;
+  sslConfig?: SslCommerzConfig;
+  sslOverrides?: SslCommerzOverrides;
+}
+
+function resolveSslConfig(deps: PaymentProcessingDeps): SslCommerzConfig {
+  return deps.sslConfig ?? getSslCommerzConfig(deps.sslOverrides);
+}
+
+export async function initiatePaymentForOrder(
+  userId: string,
+  orderId: string,
+  deps: PaymentProcessingDeps = {},
+) {
+  if (!mongoose.Types.ObjectId.isValid(orderId)) {
+    throw new HttpError(404, "Order not found.");
+  }
+
+  const order = (await OrderModel.findOne({ _id: orderId, user: userId }).lean()) as {
+    _id: Types.ObjectId;
+    totalAmount: number;
+    status: string;
+    delivery: { fullName: string; phone: string; district: string; address: string };
+  } | null;
+
+  if (!order) {
+    throw new HttpError(404, "Order not found.");
+  }
+  if (order.status !== "pending_payment") {
+    throw new HttpError(409, "This order is not awaiting payment.");
+  }
+
+  const config = resolveSslConfig(deps);
+  const tranId = generateTranId();
+
+  const payment = await PaymentModel.create({
+    order: order._id,
+    user: userId,
+    amount: order.totalAmount,
+    currency: "BDT",
+    tranId,
+    status: "initiated",
+  });
+
+  const buyer = (await UserModel.findById(userId)
+    .select("name email phone")
+    .lean()) as UserLeanDocument | null;
+
+  try {
+    const session = await initiateSslSession({
+      amount: order.totalAmount,
+      currency: "BDT",
+      tranId,
+      orderId: String(order._id),
+      customer: {
+        name: buyer?.name ?? order.delivery.fullName,
+        email: buyer?.email ?? "customer@example.com",
+        phone: order.delivery.phone || buyer?.phone || "0000000000",
+        address: order.delivery.address,
+        city: order.delivery.district,
+      },
+      config,
+      fetchImpl: deps.fetchImpl,
+    });
+
+    return {
+      paymentId: String(payment._id),
+      orderId: String(order._id),
+      tranId,
+      amount: order.totalAmount,
+      currency: "BDT",
+      gatewayUrl: session.gatewayUrl,
+    };
+  } catch (error) {
+    await PaymentModel.findOneAndUpdate(
+      { _id: payment._id, status: "initiated" },
+      { $set: { status: "failed" } },
+    ).lean();
+    throw error;
+  }
+}
+
+export type GatewayCallbackKind = "success" | "fail" | "cancel" | "ipn";
+
+export type GatewayOutcome = "success" | "failed" | "cancelled" | "refund_pending" | "invalid";
+
+interface CallbackPaymentLean extends Omit<PaymentLean, "user"> {
+  user: Types.ObjectId;
+}
+
+interface CallbackOrderLean {
+  _id: Types.ObjectId;
+  batch: Types.ObjectId;
+  quantityKg: number;
+  status: string;
+}
+
+async function attemptStockAndFinalize(
+  order: CallbackOrderLean,
+  payment: CallbackPaymentLean,
+): Promise<GatewayOutcome> {
+  const updatedBatch = (await BatchModel.findOneAndUpdate(
+    { _id: order.batch, status: "Open", availableKg: { $gte: order.quantityKg } },
+    { $inc: { availableKg: -order.quantityKg } },
+    { returnDocument: "after" },
+  ).lean()) as unknown;
+
+  if (updatedBatch) {
+    await OrderModel.findOneAndUpdate(
+      { _id: order._id, status: "pending_payment" },
+      { $set: { status: "paid" } },
+    ).lean();
+    return "success";
+  }
+
+  await OrderModel.findOneAndUpdate(
+    { _id: order._id, status: "pending_payment" },
+    { $set: { status: "cancelled" } },
+  ).lean();
+  await PaymentModel.findOneAndUpdate(
+    { _id: payment._id, status: "validated" },
+    { $set: { status: "refund_pending" } },
+  ).lean();
+  return "refund_pending";
+}
+
+export async function processGatewayCallback(
+  kind: GatewayCallbackKind,
+  body: Record<string, unknown>,
+  deps: PaymentProcessingDeps = {},
+): Promise<{ outcome: GatewayOutcome; orderId: string | null; tranId: string | null }> {
+  const tranId = typeof body.tran_id === "string" ? body.tran_id : null;
+  if (!tranId) {
+    return { outcome: "invalid", orderId: null, tranId: null };
+  }
+
+  const payment = (await PaymentModel.findOne({ tranId }).lean()) as CallbackPaymentLean | null;
+  if (!payment) {
+    return { outcome: "invalid", orderId: null, tranId };
+  }
+
+  const order = (await OrderModel.findById(payment.order).lean()) as CallbackOrderLean | null;
+  if (!order) {
+    return { outcome: "invalid", orderId: null, tranId };
+  }
+
+  const orderId = String(order._id);
+
+  // Already-finalized payments: duplicates never re-run validation/stock.
+  if (payment.status === "refund_pending") {
+    return { outcome: "refund_pending", orderId, tranId };
+  }
+  if (payment.status === "validated" && order.status === "paid") {
+    return { outcome: "success", orderId, tranId };
+  }
+
+  if (kind === "fail" || kind === "cancel") {
+    if (payment.status === "initiated") {
+      await PaymentModel.findOneAndUpdate(
+        { _id: payment._id, status: "initiated" },
+        { $set: { status: kind === "fail" ? "failed" : "cancelled" } },
+      ).lean();
+    }
+    return { outcome: kind === "fail" ? "failed" : "cancelled", orderId, tranId };
+  }
+
+  // success / ipn: a validated payment whose fulfilment was interrupted
+  // (order still pending_payment) resumes at the stock step without
+  // re-validating; the atomic decrement still runs at most once.
+  if (payment.status === "validated" && order.status === "pending_payment") {
+    const outcome = await attemptStockAndFinalize(order, payment);
+    return { outcome, orderId, tranId };
+  }
+
+  if (payment.status !== "initiated") {
+    return { outcome: "invalid", orderId, tranId };
+  }
+
+  const valId = typeof body.val_id === "string" ? body.val_id : null;
+  if (!valId) {
+    return { outcome: "invalid", orderId, tranId };
+  }
+
+  const config = resolveSslConfig(deps);
+  const validation = await validateWithGateway(valId, config, deps.fetchImpl);
+
+  const isValid = evaluateValidation(validation, {
+    tranId: payment.tranId ?? tranId,
+    amount: payment.amount,
+    currency: payment.currency,
+  });
+
+  if (!isValid) {
+    await PaymentModel.findOneAndUpdate(
+      { _id: payment._id, status: "initiated" },
+      { $set: { status: "failed" } },
+    ).lean();
+    return { outcome: "invalid", orderId, tranId };
+  }
+
+  // Claim this payment exactly once; concurrent duplicates lose here and
+  // then only re-check the already-finalized state above.
+  const claimed = (await PaymentModel.findOneAndUpdate(
+    { _id: payment._id, status: "initiated" },
+    {
+      $set: {
+        status: "validated",
+        gatewayValidationId: validation.valId,
+        validatedAt: new Date(),
+      },
+    },
+    { returnDocument: "after" },
+  ).lean()) as CallbackPaymentLean | null;
+
+  if (!claimed) {
+    const current = (await PaymentModel.findById(payment._id).lean()) as CallbackPaymentLean | null;
+    const currentOrder = order.status === "pending_payment" ? order : ((await OrderModel.findById(order._id).lean()) as CallbackOrderLean | null);
+    if (current?.status === "refund_pending") {
+      return { outcome: "refund_pending", orderId, tranId };
+    }
+    if (currentOrder?.status === "paid") {
+      return { outcome: "success", orderId, tranId };
+    }
+    if (current?.status === "validated" && currentOrder) {
+      const outcome = await attemptStockAndFinalize(currentOrder, current);
+      return { outcome, orderId, tranId };
+    }
+    return { outcome: "invalid", orderId, tranId };
+  }
+
+  const outcome = await attemptStockAndFinalize(order, claimed);
+  return { outcome, orderId, tranId };
 }
 
 export async function getBuyerPaymentById(userId: string, paymentId: string) {

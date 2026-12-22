@@ -2,11 +2,15 @@ import type { NextFunction, Request, Response } from "express";
 
 import { HttpError } from "../../common/http-error.js";
 import { parsePagination } from "../orders/order.service.js";
+import { env } from "../../config/env.js";
 import {
   getAdminPaymentById,
   getBuyerPaymentById,
+  initiatePaymentForOrder,
   listAdminPayments,
   listBuyerPayments,
+  processGatewayCallback,
+  type GatewayCallbackKind,
 } from "./payment.service.js";
 
 export async function listMyPayments(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -21,6 +25,55 @@ export async function listMyPayments(req: Request, res: Response, next: NextFunc
   } catch (error) {
     next(error);
   }
+}
+
+export async function initiatePayment(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    if (!req.user) throw new HttpError(401, "Unauthorized");
+
+    const body = (typeof req.body === "object" && req.body !== null ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const orderId = body.orderId;
+    if (typeof orderId !== "string" || orderId.trim() === "") {
+      throw new HttpError(400, "Field \"orderId\" is required.");
+    }
+
+    const result = await initiatePaymentForOrder(req.user.id, orderId);
+    res.status(201).json({ success: true, message: "Payment initiated", data: result });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export function gatewayCallback(kind: GatewayCallbackKind) {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    const body = (typeof req.body === "object" && req.body !== null ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+
+    try {
+      const result = await processGatewayCallback(kind, body);
+
+      if (kind === "ipn") {
+        res.status(200).send("OK");
+        return;
+      }
+
+      const params = new URLSearchParams({ status: result.outcome });
+      if (result.orderId) params.set("orderId", result.orderId);
+      if (result.tranId) params.set("tranId", result.tranId);
+      res.redirect(`${env.clientUrl}/payment/result?${params.toString()}`);
+    } catch (error) {
+      if (kind === "ipn") {
+        next(error);
+        return;
+      }
+      res.redirect(`${env.clientUrl}/payment/result?status=failed`);
+    }
+  };
 }
 
 export async function listAdmin(req: Request, res: Response, next: NextFunction): Promise<void> {

@@ -87,6 +87,14 @@ export const env = {
   googleClientSecret: parseOptionalString(process.env.GOOGLE_CLIENT_SECRET),
   // Image hosting (ImgBB) — server only. Uploads return 503 until set.
   imgbbApiKey: parseOptionalString(process.env.IMGBB_API_KEY),
+  // SSLCommerz — server only; sandbox unless IS_LIVE is exactly "true".
+  sslCommerzStoreId: parseOptionalString(process.env.SSLCOMMERZ_STORE_ID),
+  sslCommerzStorePassword: parseOptionalString(process.env.SSLCOMMERZ_STORE_PASSWORD),
+  sslCommerzIsLive: process.env.SSLCOMMERZ_IS_LIVE === "true",
+  serverPublicUrl: parseBaseUrl(process.env.SERVER_PUBLIC_URL),
+  // Gemini — server only.
+  geminiApiKey: parseOptionalString(process.env.GEMINI_API_KEY),
+  geminiModel: parseOptionalString(process.env.GEMINI_MODEL) ?? "gemini-2.0-flash",
 } as const;
 
 export const isProduction = env.nodeEnv === "production";

@@ -5,6 +5,7 @@ import { errorHandler, notFoundHandler } from "./common/middleware/error-handler
 import { env } from "./config/env.js";
 import { authHandler } from "./modules/auth/auth.routes.js";
 import { adminRouter } from "./modules/admin/admin.routes.js";
+import { aiRouter } from "./modules/ai/ai.routes.js";
 import { batchesRouter } from "./modules/batches/batch.routes.js";
 import { cropsRouter } from "./modules/crops/crop.routes.js";
 import { healthRouter } from "./modules/health/health.routes.js";
@@ -29,6 +30,7 @@ app.use(
 app.all("/api/auth/*", authHandler);
 
 app.use(express.json());
+app.use(express.urlencoded({ extended: false }));
 
 app.use("/api/health", healthRouter);
 app.use("/api/users", usersRouter);
@@ -38,6 +40,7 @@ app.use("/api/crops", cropsRouter);
 app.use("/api/batches", batchesRouter);
 app.use("/api/uploads", uploadsRouter);
 app.use("/api/admin", adminRouter);
+app.use("/api/ai", aiRouter);
 
 app.use(notFoundHandler);
 app.use(errorHandler);
