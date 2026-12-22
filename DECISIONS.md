@@ -117,4 +117,40 @@ the future). Date checks use UTC calendar days, never browser-local time.
 Documents created before the field existed are interpreted as `upcoming`
 at serialization time; they are not rewritten in the database. Operators may
 reclassify an Open batch in either direction through the normal edit flow,
-subject to the same date rules.
+subject to the same date rules. `listingType` no longer decides whether a
+buyer can order: it is retained for compatibility only (see below).
+
+## Preorder queue and stock allocation
+
+Order type is decided by the server from the persisted stock state only
+(never by client input): a batch with `availableKg > 0` sells a Normal
+Order; a stocked-out batch queues a Preorder. `listingType` and the harvest
+date no longer gate ordering. Open and Dispatched batches accept new
+orders; Delivered and Cancelled are terminal for new orders.
+
+Preorder lifecycle is stored on the order in `preorderState`:
+`queued -> allocated -> fulfilled`, or `allocated -> expired`.
+`allocatedAt` / `allocationExpiresAt` record the allocation and its 24h
+payment window. Legacy orders have no `preorderState` and keep their
+original immediate-payment behavior; orders without `orderType` are
+preorders.
+
+Stock arrives through `POST /api/batches/:id/stock-arrivals` (the batch's
+operator or an admin). It atomically `$inc`s both `totalKg` and
+`availableKg`, then runs the allocation pass for that batch: expired
+allocations are released first (stock returned, order cancelled), then
+queued preorders are served strictly FIFO, full quantity only. If the
+oldest order cannot be fully covered, nothing younger is allocated.
+Allocation reserves stock by decrementing `availableKg`, so a reserved
+quantity is never offered to normal orders; paying an allocated preorder
+finalizes the order without a second decrement.
+
+Concurrency: the deployment has no MongoDB transactions, so every step is
+a single-document atomic compare-and-swap. Allocation reserves stock first
+and then claims the order, returning the reservation if the claim is lost;
+release claims the order first and then returns the stock. A crash between
+the two writes can only leave stock reserved (conservative), never
+oversold, negative or double-allocated. Expiry processing currently runs
+when allocation is triggered (stock arrival, expired payment attempt);
+a scheduled job for the 24h window is a follow-up milestone. Increasing
+`totalKg` through the legacy batch edit does not run the allocation pass.

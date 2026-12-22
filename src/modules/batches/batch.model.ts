@@ -4,6 +4,12 @@ export const BATCH_STATUSES = ["Open", "Dispatched", "Delivered", "Cancelled"] a
 
 export type BatchStatus = (typeof BATCH_STATUSES)[number];
 
+/**
+ * Statuses in which a batch may still accept new orders or stock arrivals.
+ * Delivered and Cancelled are terminal for new orders.
+ */
+export const BATCH_ORDERABLE_STATUSES = ["Open", "Dispatched"] as const;
+
 export const BATCH_LISTING_TYPES = ["ready", "upcoming"] as const;
 
 export type BatchListingType = (typeof BATCH_LISTING_TYPES)[number];

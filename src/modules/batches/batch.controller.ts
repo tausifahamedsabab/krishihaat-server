@@ -3,6 +3,7 @@ import type { NextFunction, Request, Response } from "express";
 import { HttpError } from "../../common/http-error.js";
 import { parsePagination } from "../orders/order.service.js";
 import {
+  addBatchStock,
   createBatchForOperator,
   deleteOwnBatch,
   getOperatorStats,
@@ -114,6 +115,25 @@ export async function updateBatch(req: Request, res: Response, next: NextFunctio
     const user = requireUser(req);
     const batch = await updateOwnBatch(user.id, req.params.id, asRecord(req.body));
     res.status(200).json({ success: true, message: "Batch updated", data: batch });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function addStockArrival(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const user = requireUser(req);
+    const result = await addBatchStock(
+      { userId: user.id, role: user.role },
+      req.params.id,
+      asRecord(req.body).quantityKg,
+    );
+    res.status(201).json({
+      success: true,
+      message: "Stock added",
+      data: result.batch,
+      preorderAllocation: result.allocation,
+    });
   } catch (error) {
     next(error);
   }

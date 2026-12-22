@@ -6,6 +6,7 @@ import mongoose from "mongoose";
 import { CropModel } from "../src/modules/crops/crop.model.js";
 import { BatchModel } from "../src/modules/batches/batch.model.js";
 import {
+  addBatchStock,
   assertBatchTransition,
   createBatchForOperator,
   deleteOwnBatch,
@@ -530,5 +531,84 @@ test("updateOwnBatch rejects invalid listingType values", async () => {
     );
   } finally {
     BatchModel.findOne = originalFindOne;
+  }
+});
+
+test("addBatchStock adds incoming stock atomically and runs preorder allocation", async () => {
+  const originalFindById = BatchModel.findById;
+  const originalFindOneAndUpdate = BatchModel.findOneAndUpdate;
+  const originalOrderFindOne = OrderModel.findOne;
+  let capturedUpdate: Record<string, unknown> | null = null;
+
+  (BatchModel as unknown as { findById: unknown }).findById = () => ({
+    select: () => ({
+      lean: async () => ({ operator: new mongoose.Types.ObjectId(OPERATOR_ID), status: "Open" }),
+    }),
+  });
+  (BatchModel as unknown as { findOneAndUpdate: unknown }).findOneAndUpdate = (
+    _filter: unknown,
+    update: Record<string, unknown>,
+  ) => {
+    capturedUpdate = update;
+    return {
+      populate: () => chain(fakeBatch({ totalKg: 1010, availableKg: 810 })),
+    };
+  };
+  // Empty preorder queue.
+  (OrderModel as unknown as { findOne: unknown }).findOne = () => chain(null);
+
+  try {
+    const result = await addBatchStock(
+      { userId: OPERATOR_ID, role: "operator" },
+      BATCH_ID,
+      10,
+    );
+    assert.deepEqual((capturedUpdate as unknown as { $inc: Record<string, number> }).$inc, {
+      totalKg: 10,
+      availableKg: 10,
+    });
+    assert.equal(result.batch.availableKg, 810);
+    assert.deepEqual(result.allocation, { released: 0, allocated: [] });
+  } finally {
+    BatchModel.findById = originalFindById;
+    BatchModel.findOneAndUpdate = originalFindOneAndUpdate;
+    OrderModel.findOne = originalOrderFindOne;
+  }
+});
+
+test("addBatchStock is restricted to the batch owner and validates quantity/status", async () => {
+  const originalFindById = BatchModel.findById;
+  let status = "Open";
+
+  (BatchModel as unknown as { findById: unknown }).findById = () => ({
+    select: () => ({
+      lean: async () => ({
+        operator: new mongoose.Types.ObjectId(OTHER_OPERATOR_ID),
+        status,
+      }),
+    }),
+  });
+
+  try {
+    await assert.rejects(
+      addBatchStock({ userId: OPERATOR_ID, role: "operator" }, BATCH_ID, 10),
+      /own batches/,
+    );
+    await assert.rejects(
+      addBatchStock({ userId: OPERATOR_ID, role: "operator" }, BATCH_ID, 0),
+      /whole number/,
+    );
+    await assert.rejects(
+      addBatchStock({ userId: OPERATOR_ID, role: "operator" }, BATCH_ID, 2.5),
+      /whole number/,
+    );
+
+    status = "Delivered";
+    await assert.rejects(
+      addBatchStock({ userId: OTHER_OPERATOR_ID, role: "operator" }, BATCH_ID, 10),
+      /open or dispatched/,
+    );
+  } finally {
+    BatchModel.findById = originalFindById;
   }
 });

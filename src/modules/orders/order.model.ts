@@ -8,6 +8,20 @@ export const ORDER_TYPES = ["normal", "preorder"] as const;
 
 export type OrderType = (typeof ORDER_TYPES)[number];
 
+/**
+ * Preorder queue lifecycle (only set on preorder orders created after the
+ * queue foundation). Missing on legacy orders, which keep their original
+ * immediate-payment behavior.
+ * - queued: waiting for incoming stock, no payment possible yet.
+ * - allocated: stock reserved for this order; pay within the 24h window.
+ * - fulfilled: paid; the reserved stock is now a completed sale.
+ * - expired: allocation deadline passed; stock was released and the order
+ *   is cancelled.
+ */
+export const PREORDER_STATES = ["queued", "allocated", "fulfilled", "expired"] as const;
+
+export type PreorderState = (typeof PREORDER_STATES)[number];
+
 export interface DeliverySnapshot {
   fullName: string;
   phone: string;
@@ -34,6 +48,9 @@ export interface OrderDocumentFields {
   totalAmount: number;
   status: OrderStatus;
   orderType: OrderType;
+  preorderState?: PreorderState;
+  allocatedAt?: Date | null;
+  allocationExpiresAt?: Date | null;
   delivery: DeliverySnapshot;
 }
 
@@ -54,10 +71,16 @@ const orderSchema = new Schema<OrderDocumentFields>(
     deliveryCharge: { type: Number, required: true, min: 0 },
     totalAmount: { type: Number, required: true, min: 0 },
     status: { type: String, enum: ORDER_STATUSES, required: true, default: "pending_payment", index: true },
-    // Immutable snapshot decided by the server from the batch listingType
-    // at creation time. Legacy orders without this field are interpreted
-    // as "preorder" when serialized.
+    // Immutable snapshot decided by the server at creation time: a normal
+    // order when stock was available, a preorder when the batch was stocked
+    // out. Legacy orders without this field are interpreted as "preorder"
+    // when serialized.
     orderType: { type: String, enum: ORDER_TYPES, default: "preorder", immutable: true },
+    // Preorder queue lifecycle. Server-owned only; never accepted from
+    // client input. Legacy orders have no value and keep legacy behavior.
+    preorderState: { type: String, enum: PREORDER_STATES, default: undefined },
+    allocatedAt: { type: Date, default: undefined },
+    allocationExpiresAt: { type: Date, default: undefined },
     delivery: { type: deliverySnapshotSchema, required: true },
   },
   { timestamps: true },
@@ -65,6 +88,8 @@ const orderSchema = new Schema<OrderDocumentFields>(
 
 orderSchema.index({ user: 1, createdAt: -1 });
 orderSchema.index({ batch: 1, createdAt: -1 });
+// FIFO preorder queue lookup per batch.
+orderSchema.index({ batch: 1, orderType: 1, preorderState: 1, createdAt: 1 });
 
 export const OrderModel =
   mongoose.models.Order ?? mongoose.model<OrderDocumentFields>("Order", orderSchema);

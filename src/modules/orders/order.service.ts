@@ -1,8 +1,18 @@
 import mongoose, { Types } from "mongoose";
 
 import { HttpError } from "../../common/http-error.js";
-import { BatchModel, type BatchDocumentFields } from "../batches/batch.model.js";
-import { ORDER_STATUSES, OrderModel, type OrderStatus, type OrderType } from "./order.model.js";
+import {
+  BATCH_ORDERABLE_STATUSES,
+  BatchModel,
+  type BatchDocumentFields,
+} from "../batches/batch.model.js";
+import {
+  ORDER_STATUSES,
+  OrderModel,
+  type OrderStatus,
+  type OrderType,
+  type PreorderState,
+} from "./order.model.js";
 
 export interface BuyerOrderInput {
   batchId: string;
@@ -56,6 +66,9 @@ interface OrderLean {
   totalAmount: number;
   status: OrderStatus;
   orderType?: OrderType;
+  preorderState?: PreorderState;
+  allocatedAt?: Date | null;
+  allocationExpiresAt?: Date | null;
   delivery: {
     fullName: string;
     phone: string;
@@ -114,44 +127,46 @@ export function parseBuyerOrderInput(body: Record<string, unknown>): BuyerOrderI
   };
 }
 
-function startOfUtcDay(date: Date): number {
-  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
-}
-
-export function validateBatchForOrder(batch: BatchLean | null, now: Date = new Date()): BatchLean {
+export function validateBatchForOrder(batch: BatchLean | null): BatchLean {
   if (!batch) {
     throw new HttpError(404, "Harvest batch not found.");
   }
-  if (batch.status !== "Open") {
-    throw new HttpError(409, "This batch is not open for pre-orders.");
-  }
-  // Ready batches are harvested/prepared stock, so a harvest date today or
-  // in the past stays orderable. Upcoming batches (including legacy
-  // documents without listingType) require a strictly future UTC day.
-  const listingType = batch.listingType ?? "upcoming";
-  if (listingType === "upcoming") {
-    const harvestDay = startOfUtcDay(batch.harvestDate);
-    const today = startOfUtcDay(now);
-    if (harvestDay < today) {
-      throw new HttpError(409, "The harvest date for this batch has already passed.");
-    }
-    if (harvestDay === today) {
-      throw new HttpError(409, "Upcoming batches require a harvest date strictly in the future.");
-    }
+  // Open and Dispatched batches may still sell remaining stock; Delivered
+  // and Cancelled are terminal for new orders. The harvest date no longer
+  // decides order eligibility (listingType must not gate normal orders).
+  if (!(BATCH_ORDERABLE_STATUSES as readonly string[]).includes(batch.status)) {
+    throw new HttpError(409, "This batch is not accepting new orders.");
   }
   return batch;
 }
 
-export function validateOrderQuantity(batch: BatchForOrder, quantityKg: number): void {
+function assertWholePositiveQuantity(quantityKg: number): void {
   if (!Number.isInteger(quantityKg) || quantityKg <= 0) {
     throw new HttpError(400, "Quantity must be a whole number of kilograms greater than zero.");
   }
+}
+
+function assertMinimumOrder(batch: BatchForOrder, quantityKg: number): void {
   if (quantityKg < batch.minOrderKg) {
     throw new HttpError(422, `Minimum order for this batch is ${batch.minOrderKg} kg.`);
   }
+}
+
+export function validateOrderQuantity(batch: BatchForOrder, quantityKg: number): void {
+  assertWholePositiveQuantity(quantityKg);
+  assertMinimumOrder(batch, quantityKg);
   if (quantityKg > batch.availableKg) {
     throw new HttpError(409, `Only ${batch.availableKg} kg is available for this batch.`);
   }
+}
+
+/**
+ * A stock-out batch queues a preorder, so only the quantity shape and the
+ * batch minimum apply - there is no stock to compare against yet.
+ */
+export function validatePreorderQuantity(batch: BatchForOrder, quantityKg: number): void {
+  assertWholePositiveQuantity(quantityKg);
+  assertMinimumOrder(batch, quantityKg);
 }
 
 export function serializeOrder(order: OrderLean) {
@@ -183,6 +198,10 @@ export function serializeOrder(order: OrderLean) {
     status: order.status,
     // Legacy orders without a stored type are preorders.
     orderType: order.orderType ?? "preorder",
+    // Queue lifecycle fields are null for normal and legacy orders.
+    preorderState: order.preorderState ?? null,
+    allocatedAt: order.allocatedAt ?? null,
+    allocationExpiresAt: order.allocationExpiresAt ?? null,
     delivery: order.delivery,
     createdAt: order.createdAt,
     updatedAt: order.updatedAt,
@@ -201,13 +220,19 @@ export async function createBuyerOrder(userId: string, input: BuyerOrderInput) {
 
   const batch = (await BatchModel.findById(input.batchId).lean()) as BatchLean | null;
   const validBatch = validateBatchForOrder(batch);
-  validateOrderQuantity(validBatch, input.quantityKg);
+
+  // The server decides the order type from the persisted stock state only:
+  // any available stock is a Normal Order, a stock-out batch queues a
+  // Preorder for future incoming stock. Clients never choose or override it.
+  const isPreorder = validBatch.availableKg <= 0;
+  if (isPreorder) {
+    validatePreorderQuantity(validBatch, input.quantityKg);
+  } else {
+    validateOrderQuantity(validBatch, input.quantityKg);
+  }
 
   const amounts = calculateOrderAmounts(validBatch, input.quantityKg);
-  // Order type is a server-side snapshot of the persisted batch
-  // classification: ready batches sell normally, upcoming (or legacy
-  // batches without listingType) are preorders. Clients never decide this.
-  const orderType: OrderType = validBatch.listingType === "ready" ? "normal" : "preorder";
+  const orderType: OrderType = isPreorder ? "preorder" : "normal";
   const created = await OrderModel.create({
     user: userId,
     batch: validBatch._id,
@@ -217,6 +242,8 @@ export async function createBuyerOrder(userId: string, input: BuyerOrderInput) {
     totalAmount: amounts.totalAmount,
     status: "pending_payment",
     orderType,
+    // Queued preorders wait for stock allocation before payment opens.
+    ...(isPreorder ? { preorderState: "queued" } : {}),
     delivery: input.delivery,
   });
 

@@ -4,9 +4,12 @@ import { HttpError } from "../../common/http-error.js";
 import { CropModel } from "../crops/crop.model.js";
 import { escapeRegExp } from "../crops/crop.service.js";
 import { OrderModel, type OrderType } from "../orders/order.model.js";
+import { processPreorderAllocations } from "../orders/preorder.service.js";
 import { PaymentModel } from "../payments/payment.model.js";
+import type { UserRole } from "../users/user.types.js";
 import {
   BATCH_LISTING_TYPES,
+  BATCH_ORDERABLE_STATUSES,
   BATCH_STATUSES,
   BatchModel,
   type BatchDocumentFields,
@@ -387,6 +390,62 @@ export async function updateOwnBatch(
   }
 
   return serializeBatch(updated);
+}
+
+export interface StockArrivalActor {
+  userId: string;
+  role: UserRole;
+}
+
+/**
+ * Adds incoming stock to a batch and then serves queued preorders first.
+ * The batch increment is a single atomic $inc on both totalKg and
+ * availableKg, so existing stock and sold quantities are never lost.
+ * Restricted to the batch's own operator or an admin.
+ */
+export async function addBatchStock(
+  actor: StockArrivalActor,
+  batchId: string,
+  quantityKg: unknown,
+) {
+  if (!mongoose.Types.ObjectId.isValid(batchId)) {
+    throw new HttpError(404, "Batch not found.");
+  }
+  if (typeof quantityKg !== "number" || !Number.isInteger(quantityKg) || quantityKg <= 0) {
+    throw new HttpError(400, "Stock quantity must be a whole number of kilograms greater than zero.");
+  }
+
+  const batch = (await BatchModel.findById(batchId)
+    .select("operator status")
+    .lean()) as { operator: Types.ObjectId; status: BatchStatus } | null;
+  if (!batch) {
+    throw new HttpError(404, "Batch not found.");
+  }
+  if (actor.role !== "admin" && String(batch.operator) !== actor.userId) {
+    throw new HttpError(403, "You can only add stock to your own batches.");
+  }
+  if (!(BATCH_ORDERABLE_STATUSES as readonly string[]).includes(batch.status)) {
+    throw new HttpError(409, "Stock can only be added to open or dispatched batches.");
+  }
+
+  const updated = (await BatchModel.findOneAndUpdate(
+    { _id: batchId, status: batch.status },
+    { $inc: { totalKg: quantityKg, availableKg: quantityKg } },
+    { returnDocument: "after" },
+  )
+    .populate("crop", CROP_POPULATE_FIELDS)
+    .lean()) as BatchLean | null;
+
+  if (!updated) {
+    throw new HttpError(409, "The batch changed concurrently. Please retry.");
+  }
+
+  // Allocate the new stock to the FIFO preorder queue (and release any
+  // expired allocations first). A failure here never loses the stock:
+  // it stays on the batch as availableKg.
+  const allocation = await processPreorderAllocations(batchId);
+
+  return { batch: serializeBatch(updated), allocation };
 }
 
 export async function deleteOwnBatch(operatorId: string, batchId: string): Promise<void> {

@@ -59,7 +59,9 @@ interface FakeState {
   batch: Record<string, unknown>;
 }
 
-function setupGatewayFakes(options: { availableKg?: number; paymentStatus?: string } = {}) {
+function setupGatewayFakes(
+  options: { availableKg?: number; paymentStatus?: string; orderPreorderState?: string } = {},
+) {
   const state: FakeState = {
     payment: {
       _id: new mongoose.Types.ObjectId(PAYMENT_ID),
@@ -79,6 +81,7 @@ function setupGatewayFakes(options: { availableKg?: number; paymentStatus?: stri
       quantityKg: 10,
       totalAmount: 1260,
       status: "pending_payment",
+      ...(options.orderPreorderState ? { preorderState: options.orderPreorderState } : {}),
     },
     batch: {
       _id: new mongoose.Types.ObjectId(BATCH_ID),
@@ -116,22 +119,29 @@ function setupGatewayFakes(options: { availableKg?: number; paymentStatus?: stri
     },
   });
   (OrderModel as unknown as { findOneAndUpdate: unknown }).findOneAndUpdate = (
-    filter: { status?: string },
+    filter: { status?: string; preorderState?: string },
     update: { $set: Record<string, unknown> },
   ) => ({
     lean: async () => {
       if (state.order.status !== filter.status) return null;
+      if (filter.preorderState && state.order.preorderState !== filter.preorderState) return null;
       Object.assign(state.order, update.$set);
       return state.order;
     },
   });
   (BatchModel as unknown as { findOneAndUpdate: unknown }).findOneAndUpdate = (
-    filter: { status?: string; availableKg?: { $gte: number } },
+    filter: { status?: string | { $in: string[] }; availableKg?: { $gte: number } },
     update: { $inc: { availableKg: number } },
   ) => ({
     lean: async () => {
+      const statusMatches =
+        typeof filter.status === "string"
+          ? state.batch.status === filter.status
+          : filter.status
+            ? filter.status.$in.includes(state.batch.status as string)
+            : true;
       const available = state.batch.availableKg as number;
-      if (state.batch.status !== filter.status || available < (filter.availableKg?.$gte ?? 0)) {
+      if (!statusMatches || available < (filter.availableKg?.$gte ?? 0)) {
         return null;
       }
       state.batch.availableKg = available + update.$inc.availableKg;
@@ -231,8 +241,41 @@ test("validated payment with insufficient stock preserves payment and goes refun
   }
 });
 
-test("wrong amount from gateway validation never changes stock or pays the order", async () => {
-  const fake = setupGatewayFakes();
+test("allocated preorder payment finalizes without decrementing stock again", async () => {
+  const fake = setupGatewayFakes({ orderPreorderState: "allocated" });
+  try {
+    const result = await processGatewayCallback(
+      "success",
+      { tran_id: "KH-TEST-1", val_id: "VAL-1" },
+      { sslConfig, fetchImpl: validFetchImpl() },
+    );
+    assert.equal(result.outcome, "success");
+    // Stock was reserved at allocation time; paying must not decrement it again.
+    assert.equal(fake.state.batch.availableKg, 100);
+    assert.equal(fake.state.order.status, "paid");
+    assert.equal(fake.state.order.preorderState, "fulfilled");
+  } finally {
+    fake.restore();
+  }
+});
+
+test("expired preorder allocation preserves the payment for refunds without touching stock", async () => {
+  const fake = setupGatewayFakes({ orderPreorderState: "expired" });
+  try {
+    const result = await processGatewayCallback(
+      "ipn",
+      { tran_id: "KH-TEST-1", val_id: "VAL-1" },
+      { sslConfig, fetchImpl: validFetchImpl() },
+    );
+    assert.equal(result.outcome, "refund_pending");
+    assert.equal(fake.state.batch.availableKg, 100);
+    assert.equal(fake.state.payment.status, "refund_pending");
+  } finally {
+    fake.restore();
+  }
+});
+
+test("wrong amount from gateway validation never changes stock or pays the order", async () => {  const fake = setupGatewayFakes();
   const wrongAmountFetch = (async () =>
     fakeResponse({
       status: "VALID",
@@ -348,6 +391,39 @@ test("initiatePaymentForOrder creates a pending payment record without decrement
     UserModel.findById = originalUserFindById;
     PaymentModel.create = originalCreate;
     BatchModel.findOneAndUpdate = originalBatchUpdate;
+  }
+});
+
+test("initiatePaymentForOrder blocks queued preorders until stock is allocated", async () => {
+  const originalFindOne = OrderModel.findOne;
+  const originalCreate = PaymentModel.create;
+  let paymentCreated = false;
+
+  (OrderModel as unknown as { findOne: unknown }).findOne = () => ({
+    lean: async () => ({
+      _id: new mongoose.Types.ObjectId(ORDER_ID),
+      batch: new mongoose.Types.ObjectId(BATCH_ID),
+      totalAmount: 1260,
+      status: "pending_payment",
+      orderType: "preorder",
+      preorderState: "queued",
+      delivery: { fullName: "Buyer", phone: "0123", district: "Dhaka", address: "House 1" },
+    }),
+  });
+  (PaymentModel as unknown as { create: unknown }).create = async () => {
+    paymentCreated = true;
+    return {};
+  };
+
+  try {
+    await assert.rejects(
+      initiatePaymentForOrder(USER_ID, ORDER_ID, { sslConfig }),
+      /waiting for stock allocation/,
+    );
+    assert.equal(paymentCreated, false);
+  } finally {
+    OrderModel.findOne = originalFindOne;
+    PaymentModel.create = originalCreate;
   }
 });
 

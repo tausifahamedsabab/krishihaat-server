@@ -1,8 +1,9 @@
 import mongoose, { Types } from "mongoose";
 
 import { HttpError } from "../../common/http-error.js";
-import { BatchModel } from "../batches/batch.model.js";
+import { BATCH_ORDERABLE_STATUSES, BatchModel } from "../batches/batch.model.js";
 import { OrderModel } from "../orders/order.model.js";
+import { processPreorderAllocations } from "../orders/preorder.service.js";
 import { UserModel, type UserLeanDocument } from "../users/user.model.js";
 import { PAYMENT_STATUSES, PaymentModel, type PaymentStatus } from "./payment.model.js";
 import {
@@ -222,8 +223,12 @@ export async function initiatePaymentForOrder(
 
   const order = (await OrderModel.findOne({ _id: orderId, user: userId }).lean()) as {
     _id: Types.ObjectId;
+    batch: Types.ObjectId;
     totalAmount: number;
     status: string;
+    orderType?: string;
+    preorderState?: string;
+    allocationExpiresAt?: Date | null;
     delivery: { fullName: string; phone: string; district: string; address: string };
   } | null;
 
@@ -232,6 +237,26 @@ export async function initiatePaymentForOrder(
   }
   if (order.status !== "pending_payment") {
     throw new HttpError(409, "This order is not awaiting payment.");
+  }
+  // Queued preorders have no stock allocated yet, so payment stays closed.
+  if (order.preorderState === "queued") {
+    throw new HttpError(
+      409,
+      "This preorder is waiting for stock allocation. Payment opens once stock is allocated.",
+    );
+  }
+  if (
+    order.preorderState === "allocated" &&
+    order.allocationExpiresAt &&
+    order.allocationExpiresAt.getTime() <= Date.now()
+  ) {
+    // Expired allocation: release it (and offer the stock to the next
+    // preorder) before refusing this payment.
+    await processPreorderAllocations(String(order.batch));
+    throw new HttpError(409, "The payment window for this allocation has expired.");
+  }
+  if (order.preorderState === "expired") {
+    throw new HttpError(409, "This preorder allocation has expired. Please place a new preorder.");
   }
 
   const config = resolveSslConfig(deps);
@@ -297,14 +322,75 @@ interface CallbackOrderLean {
   batch: Types.ObjectId;
   quantityKg: number;
   status: string;
+  orderType?: string;
+  preorderState?: string;
+}
+
+/**
+ * Finalizes payment for an allocated preorder. Its stock was already
+ * reserved when the allocation was made, so paying must never decrement
+ * the batch again. If the allocation was released meanwhile (expired),
+ * the payment is preserved for refund processing instead of touching stock.
+ */
+async function finalizeAllocatedPreorder(
+  order: CallbackOrderLean,
+  payment: CallbackPaymentLean,
+): Promise<GatewayOutcome> {
+  const finalized = await OrderModel.findOneAndUpdate(
+    { _id: order._id, status: "pending_payment", preorderState: "allocated" },
+    {
+      $set: {
+        status: "paid",
+        preorderState: "fulfilled",
+        allocatedAt: null,
+        allocationExpiresAt: null,
+      },
+    },
+  ).lean();
+
+  if (finalized) {
+    return "success";
+  }
+
+  const current = (await OrderModel.findById(order._id).lean()) as { status?: string } | null;
+  if (current?.status === "paid") {
+    return "success";
+  }
+
+  await PaymentModel.findOneAndUpdate(
+    { _id: payment._id, status: "validated" },
+    { $set: { status: "refund_pending" } },
+  ).lean();
+  return "refund_pending";
 }
 
 async function attemptStockAndFinalize(
   order: CallbackOrderLean,
   payment: CallbackPaymentLean,
 ): Promise<GatewayOutcome> {
+  if (order.preorderState === "allocated") {
+    return finalizeAllocatedPreorder(order, payment);
+  }
+
+  if (order.preorderState) {
+    // Queued or expired preorders can never take stock at payment time.
+    const current = (await OrderModel.findById(order._id).lean()) as { status?: string } | null;
+    if (current?.status === "paid") {
+      return "success";
+    }
+    await PaymentModel.findOneAndUpdate(
+      { _id: payment._id, status: "validated" },
+      { $set: { status: "refund_pending" } },
+    ).lean();
+    return "refund_pending";
+  }
+
   const updatedBatch = (await BatchModel.findOneAndUpdate(
-    { _id: order.batch, status: "Open", availableKg: { $gte: order.quantityKg } },
+    {
+      _id: order.batch,
+      status: { $in: BATCH_ORDERABLE_STATUSES },
+      availableKg: { $gte: order.quantityKg },
+    },
     { $inc: { availableKg: -order.quantityKg } },
     { returnDocument: "after" },
   ).lean()) as unknown;

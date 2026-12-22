@@ -18,6 +18,7 @@ import {
   validateOrderQuantity,
 } from "../src/modules/orders/order.service.js";
 import { listBuyerPayments } from "../src/modules/payments/payment.service.js";
+import { processPreorderAllocations } from "../src/modules/orders/preorder.service.js";
 import { UserModel } from "../src/modules/users/user.model.js";
 import { updateOwnProfile } from "../src/modules/users/user.service.js";
 
@@ -94,13 +95,20 @@ test("validateOrderQuantity enforces minimum and available quantity", () => {
   validateOrderQuantity(fakeBatch(), 10);
 });
 
-test("validateBatchForOrder rejects closed and expired batches", () => {
-  assert.throws(() => validateBatchForOrder(fakeBatch({ status: "Dispatched" }) as never), /not open/);
-  assert.throws(() => validateBatchForOrder(fakeBatch({ status: "Cancelled" }) as never), /not open/);
-  assert.throws(() => validateBatchForOrder(fakeBatch({ status: "Delivered" }) as never), /not open/);
+test("validateBatchForOrder allows Open and Dispatched but rejects terminal batches", () => {
+  assert.doesNotThrow(() => validateBatchForOrder(fakeBatch({ status: "Open" }) as never));
+  assert.doesNotThrow(() =>
+    validateBatchForOrder(
+      fakeBatch({ status: "Dispatched", harvestDate: new Date(Date.now() - 86400000) }) as never,
+    ),
+  );
   assert.throws(
-    () => validateBatchForOrder(fakeBatch({ harvestDate: new Date(Date.now() - 86400000) }) as never),
-    /already passed/,
+    () => validateBatchForOrder(fakeBatch({ status: "Cancelled" }) as never),
+    /not accepting new orders/,
+  );
+  assert.throws(
+    () => validateBatchForOrder(fakeBatch({ status: "Delivered" }) as never),
+    /not accepting new orders/,
   );
   assert.throws(() => validateBatchForOrder(null), /not found/);
 });
@@ -177,57 +185,53 @@ function stubOrderCreation(batchOverrides: Record<string, unknown>) {
   };
 }
 
-test("createBuyerOrder marks a ready batch order as normal", async () => {
-  const flow = stubOrderCreation({ listingType: "ready", harvestDate: new Date() });
-  try {
-    const order = await createBuyerOrder(USER_ID, validInput);
-    assert.equal(order.orderType, "normal");
-    assert.equal(flow.captured()?.orderType, "normal");
-  } finally {
-    flow.restore();
+test("createBuyerOrder sells available stock as a Normal Order regardless of listingType", async () => {
+  for (const overrides of [
+    { listingType: "ready", harvestDate: new Date() },
+    { listingType: "upcoming", harvestDate: new Date() },
+    {}, // legacy batch without listingType
+  ]) {
+    const flow = stubOrderCreation(overrides);
+    try {
+      const order = await createBuyerOrder(USER_ID, validInput);
+      assert.equal(order.orderType, "normal");
+      assert.equal(flow.captured()?.orderType, "normal");
+      assert.equal(flow.captured()?.preorderState, undefined);
+    } finally {
+      flow.restore();
+    }
   }
 });
 
-test("createBuyerOrder marks an upcoming batch order as preorder", async () => {
-  const flow = stubOrderCreation({ listingType: "upcoming" });
+test("createBuyerOrder queues a Preorder when the batch is stocked out", async () => {
+  const flow = stubOrderCreation({ availableKg: 0, listingType: "upcoming" });
   try {
     const order = await createBuyerOrder(USER_ID, validInput);
     assert.equal(order.orderType, "preorder");
+    assert.equal(order.preorderState, "queued");
     assert.equal(flow.captured()?.orderType, "preorder");
+    assert.equal(flow.captured()?.preorderState, "queued");
   } finally {
     flow.restore();
   }
 });
 
-test("createBuyerOrder treats a legacy batch without listingType as a preorder", async () => {
-  const flow = stubOrderCreation({});
-  try {
-    const order = await createBuyerOrder(USER_ID, validInput);
-    assert.equal(order.orderType, "preorder");
-    assert.equal(flow.captured()?.orderType, "preorder");
-  } finally {
-    flow.restore();
-  }
-});
+test("client-supplied orderType and preorderState are ignored", async () => {
+  const parsed = parseBuyerOrderInput({
+    ...validInput,
+    orderType: "normal",
+    preorderState: "allocated",
+  });
+  assert.equal("orderType" in parsed, false);
+  assert.equal("preorderState" in parsed, false);
 
-test("client-supplied orderType is ignored and cannot override the batch classification", async () => {
-  // Upcoming batch + a client asking for a normal order.
-  let flow = stubOrderCreation({ listingType: "upcoming" });
+  // A stocked-out batch still queues a preorder even if the client asks
+  // for a normal order.
+  const flow = stubOrderCreation({ availableKg: 0 });
   try {
-    const input = parseBuyerOrderInput({ ...validInput, orderType: "normal" });
-    assert.equal("orderType" in input, false);
-    const order = await createBuyerOrder(USER_ID, input);
+    const order = await createBuyerOrder(USER_ID, parseBuyerOrderInput({ ...validInput, orderType: "normal" }));
     assert.equal(order.orderType, "preorder");
-  } finally {
-    flow.restore();
-  }
-
-  // Ready batch + a client asking for a preorder.
-  flow = stubOrderCreation({ listingType: "ready", harvestDate: new Date() });
-  try {
-    const input = parseBuyerOrderInput({ ...validInput, orderType: "preorder" });
-    const order = await createBuyerOrder(USER_ID, input);
-    assert.equal(order.orderType, "normal");
+    assert.equal(order.preorderState, "queued");
   } finally {
     flow.restore();
   }
@@ -302,44 +306,33 @@ test("ready batches create Normal Orders with today's or a past harvest date", a
   }
 });
 
-test("upcoming batches reject ordering on or after the harvest day", () => {
-  assert.throws(
-    () => validateBatchForOrder(fakeBatch({ listingType: "upcoming", harvestDate: new Date() }) as never),
-    /strictly in the future/,
-  );
-  assert.throws(
-    () => validateBatchForOrder(fakeBatch({ listingType: "upcoming", harvestDate: new Date(Date.now() - 86400000) }) as never),
-    /already passed/,
-  );
-  assert.doesNotThrow(() =>
-    validateBatchForOrder(fakeBatch({ listingType: "upcoming" }) as never),
-  );
+test("harvest date no longer gates ordering", async () => {
+  // A past harvest date does not block a stocked batch, regardless of the
+  // legacy listingType value.
+  for (const overrides of [
+    { listingType: "upcoming", harvestDate: new Date("2020-01-01") },
+    { listingType: "ready", harvestDate: new Date("2020-01-01") },
+    { harvestDate: new Date("2020-01-01") },
+  ]) {
+    const flow = stubOrderCreation(overrides);
+    try {
+      const order = await createBuyerOrder(USER_ID, validInput);
+      assert.equal(order.orderType, "normal");
+    } finally {
+      flow.restore();
+    }
+  }
 });
 
-test("legacy batches without listingType are treated as upcoming for ordering", () => {
+test("stocked batches keep quantity and terminal-status validations", async () => {
   assert.throws(
-    () => validateBatchForOrder(fakeBatch({ harvestDate: new Date(Date.now() - 86400000) }) as never),
-    /already passed/,
-  );
-  assert.throws(
-    () => validateBatchForOrder(fakeBatch({ harvestDate: new Date() }) as never),
-    /strictly in the future/,
-  );
-  assert.doesNotThrow(() => validateBatchForOrder(fakeBatch() as never));
-});
-
-test("ready batches keep the existing Open-status and quantity validations", async () => {
-  assert.throws(
-    () =>
-      validateBatchForOrder(
-        fakeBatch({ listingType: "ready", harvestDate: new Date(Date.now() - 86400000), status: "Dispatched" }) as never,
-      ),
-    /not open/,
+    () => validateBatchForOrder(fakeBatch({ status: "Delivered" }) as never),
+    /not accepting new orders/,
   );
 
-  const flow = stubOrderCreation({ listingType: "ready", harvestDate: new Date(Date.now() - 86400000) });
+  const flow = stubOrderCreation({ availableKg: 5 });
   try {
-    await assert.rejects(createBuyerOrder(USER_ID, { ...validInput, quantityKg: 5000 }), /Only 840 kg is available/);
+    await assert.rejects(createBuyerOrder(USER_ID, validInput), /Only 5 kg is available/);
   } finally {
     flow.restore();
   }
@@ -561,5 +554,224 @@ test("updateOwnProfile keeps the operator rejection reason when farmName is unch
   } finally {
     UserModel.findById = originalFindById;
     UserModel.findByIdAndUpdate = originalFindByIdAndUpdate;
+  }
+});
+
+interface FakeQueueOrder {
+  _id: mongoose.Types.ObjectId;
+  quantityKg: number;
+  createdAt: Date;
+  status: string;
+  preorderState?: string;
+  allocatedAt?: Date | null;
+  allocationExpiresAt?: Date | null;
+}
+
+function queuedOrder(id: string, quantityKg: number, minutesAgo: number): FakeQueueOrder {
+  return {
+    _id: new mongoose.Types.ObjectId(id),
+    quantityKg,
+    createdAt: new Date(Date.now() - minutesAgo * 60000),
+    status: "pending_payment",
+    preorderState: "queued",
+  };
+}
+
+function allocatedOrder(id: string, quantityKg: number, minutesAgo: number): FakeQueueOrder {
+  return {
+    _id: new mongoose.Types.ObjectId(id),
+    quantityKg,
+    createdAt: new Date(Date.now() - minutesAgo * 60000),
+    status: "pending_payment",
+    preorderState: "allocated",
+    allocatedAt: new Date(Date.now() - 60000),
+    allocationExpiresAt: new Date(Date.now() + 3600000),
+  };
+}
+
+/**
+ * Minimal in-memory model of a batch's stock and preorder queue, honouring
+ * the same conditional guards the service uses (availableKg >= quantity and
+ * compare-and-swap on the order's queue state).
+ */
+function stubPreorderWorld(initialStock: number, orders: FakeQueueOrder[]) {
+  const state = { availableKg: initialStock, orders };
+  const lostClaims = new Set<string>();
+  const originals = {
+    orderFindOne: OrderModel.findOne,
+    orderFindOneAndUpdate: OrderModel.findOneAndUpdate,
+    batchFindOneAndUpdate: BatchModel.findOneAndUpdate,
+    batchUpdateOne: BatchModel.updateOne,
+  };
+
+  (OrderModel as unknown as { findOne: unknown }).findOne = (
+    filter: {
+      status?: string;
+      preorderState?: string;
+      allocationExpiresAt?: { $lte: Date };
+    },
+  ) => {
+    const match = state.orders
+      .filter((order) => order.status === filter.status && order.preorderState === filter.preorderState)
+      .filter((order) =>
+        filter.allocationExpiresAt
+          ? Boolean(
+              order.allocationExpiresAt &&
+                order.allocationExpiresAt.getTime() <= filter.allocationExpiresAt.$lte.getTime(),
+            )
+          : true,
+      )
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())[0];
+    return stubChain(match ?? null);
+  };
+  (BatchModel as unknown as { findOneAndUpdate: unknown }).findOneAndUpdate = (
+    filter: { availableKg?: { $gte: number } },
+    update: { $inc: { availableKg: number } },
+  ) => {
+    const minimum = filter.availableKg?.$gte ?? 0;
+    if (state.availableKg < minimum) {
+      return { lean: async () => null };
+    }
+    state.availableKg += update.$inc.availableKg;
+    return { lean: async () => ({ availableKg: state.availableKg }) };
+  };
+  (BatchModel as unknown as { updateOne: unknown }).updateOne = async (
+    _filter: unknown,
+    update: { $inc: { availableKg: number } },
+  ) => {
+    state.availableKg += update.$inc.availableKg;
+    return {};
+  };
+  (OrderModel as unknown as { findOneAndUpdate: unknown }).findOneAndUpdate = (
+    filter: { _id: mongoose.Types.ObjectId; status?: string; preorderState?: string },
+    update: { $set: Record<string, unknown> },
+  ) => ({
+    lean: async () => {
+      const order = state.orders.find((entry) => entry._id.equals(filter._id));
+      if (!order || order.status !== filter.status || order.preorderState !== filter.preorderState) {
+        return null;
+      }
+      if (lostClaims.has(String(order._id))) {
+        lostClaims.delete(String(order._id));
+        // Another runner won this claim.
+        order.preorderState = "allocated";
+        return null;
+      }
+      Object.assign(order, update.$set);
+      return order;
+    },
+  });
+
+  return {
+    state,
+    loseNextClaimFor(orderId: string) {
+      lostClaims.add(orderId);
+    },
+    restore() {
+      OrderModel.findOne = originals.orderFindOne;
+      OrderModel.findOneAndUpdate = originals.orderFindOneAndUpdate;
+      BatchModel.findOneAndUpdate = originals.batchFindOneAndUpdate;
+      BatchModel.updateOne = originals.batchUpdateOne;
+    },
+  };
+}
+
+const QUEUE_ID_1 = "507f1f77bcf86cd799439101";
+const QUEUE_ID_2 = "507f1f77bcf86cd799439102";
+const QUEUE_ID_3 = "507f1f77bcf86cd799439103";
+
+test("preorder allocation serves the FIFO queue with full quantities only", async () => {
+  const world = stubPreorderWorld(100, [
+    queuedOrder(QUEUE_ID_1, 60, 3),
+    queuedOrder(QUEUE_ID_2, 30, 2),
+    queuedOrder(QUEUE_ID_3, 20, 1),
+  ]);
+  try {
+    const summary = await processPreorderAllocations(BATCH_ID);
+    assert.deepEqual(summary.allocated, [QUEUE_ID_1, QUEUE_ID_2]);
+    assert.equal(summary.released, 0);
+    assert.equal(world.state.availableKg, 10);
+    assert.equal(world.state.orders[0].preorderState, "allocated");
+    assert.equal(world.state.orders[1].preorderState, "allocated");
+    // The oldest uncovered order blocks younger ones; no partial allocation.
+    assert.equal(world.state.orders[2].preorderState, "queued");
+    assert.ok(world.state.orders[0].allocationExpiresAt instanceof Date);
+    assert.ok(world.state.orders[0].allocatedAt instanceof Date);
+  } finally {
+    world.restore();
+  }
+});
+
+test("preorder allocation stops at the oldest order when stock is insufficient", async () => {
+  const world = stubPreorderWorld(50, [
+    queuedOrder(QUEUE_ID_1, 60, 2),
+    queuedOrder(QUEUE_ID_2, 20, 1),
+  ]);
+  try {
+    const summary = await processPreorderAllocations(BATCH_ID);
+    assert.deepEqual(summary.allocated, []);
+    assert.equal(world.state.availableKg, 50);
+    assert.equal(world.state.orders[0].preorderState, "queued");
+    assert.equal(world.state.orders[1].preorderState, "queued");
+  } finally {
+    world.restore();
+  }
+});
+
+test("a lost allocation claim returns the reservation and continues with the next preorder", async () => {
+  const world = stubPreorderWorld(100, [
+    queuedOrder(QUEUE_ID_1, 60, 2),
+    queuedOrder(QUEUE_ID_2, 30, 1),
+  ]);
+  world.loseNextClaimFor(QUEUE_ID_1);
+  try {
+    const summary = await processPreorderAllocations(BATCH_ID);
+    assert.deepEqual(summary.allocated, [QUEUE_ID_2]);
+    // 100 - 60 (lost, returned) - 30 = 70, and stock never went negative.
+    assert.equal(world.state.availableKg, 70);
+    assert.equal(world.state.orders[1].preorderState, "allocated");
+  } finally {
+    world.restore();
+  }
+});
+
+test("expired allocations are released and the stock is offered to the next preorder", async () => {
+  const expired = allocatedOrder(QUEUE_ID_1, 40, 5);
+  expired.allocationExpiresAt = new Date(Date.now() - 60000);
+  const world = stubPreorderWorld(0, [expired, queuedOrder(QUEUE_ID_2, 20, 1)]);
+  try {
+    const summary = await processPreorderAllocations(BATCH_ID);
+    assert.equal(summary.released, 1);
+    assert.deepEqual(summary.allocated, [QUEUE_ID_2]);
+    assert.equal(world.state.orders[0].status, "cancelled");
+    assert.equal(world.state.orders[0].preorderState, "expired");
+    // 40 kg released, 20 kg re-allocated to the next preorder.
+    assert.equal(world.state.availableKg, 20);
+  } finally {
+    world.restore();
+  }
+});
+
+test("legacy and ineligible orders are never allocated", async () => {
+  const world = stubPreorderWorld(100, [
+    // Legacy preorder without queue state.
+    {
+      _id: new mongoose.Types.ObjectId(QUEUE_ID_1),
+      quantityKg: 60,
+      createdAt: new Date(),
+      status: "pending_payment",
+    },
+    // Cancelled order that still carries a queued state.
+    {
+      ...queuedOrder(QUEUE_ID_2, 30, 1),
+      status: "cancelled",
+    },
+  ]);
+  try {
+    const summary = await processPreorderAllocations(BATCH_ID);
+    assert.deepEqual(summary.allocated, []);
+    assert.equal(world.state.availableKg, 100);
+  } finally {
+    world.restore();
   }
 });
