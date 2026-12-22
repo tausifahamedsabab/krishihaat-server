@@ -1,5 +1,7 @@
 import type { NextFunction, Request, Response } from "express";
 
+import { HttpError } from "../http-error.js";
+
 export function notFoundHandler(req: Request, res: Response): void {
   res.status(404).json({
     success: false,
@@ -8,12 +10,17 @@ export function notFoundHandler(req: Request, res: Response): void {
 }
 
 export function errorHandler(
-  _err: Error,
+  err: Error,
   _req: Request,
   res: Response,
   _next: NextFunction,
 ): void {
-  console.error(_err);
+  if (err instanceof HttpError) {
+    res.status(err.status).json({ success: false, message: err.message });
+    return;
+  }
+
+  console.error(err);
   res.status(500).json({
     success: false,
     message: "Internal server error",

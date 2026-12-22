@@ -1,0 +1,164 @@
+import type { Db, MongoClient } from "mongodb";
+import { betterAuth } from "better-auth";
+import { APIError, createAuthMiddleware } from "better-auth/api";
+import { mongodbAdapter } from "@better-auth/mongo-adapter";
+import { jwt } from "better-auth/plugins";
+
+import { getAdapterDb, getMongoClient } from "./db.js";
+import { env } from "./env.js";
+import { USER_ROLES } from "../modules/users/user.types.js";
+
+export const JWT_ISSUER = env.betterAuthUrl;
+export const JWT_AUDIENCE = env.betterAuthUrl;
+export const JWT_EXPIRE_TIME = "15m";
+export const JWT_ALGORITHM = "EdDSA" as const;
+
+/**
+ * Server-owned fields (`role`, `isVerified`) use `input: false` so they
+ * cannot be set from signup payloads, profile updates, or OAuth profile
+ * mapping, and always initialize to the safe defaults.
+ */
+export const userAdditionalFields = {
+  phone: { type: "string", required: false, input: true, returned: true },
+  district: { type: "string", required: false, input: true, returned: true },
+  address: { type: "string", required: false, input: true, returned: true },
+  farmName: { type: "string", required: false, input: true, returned: true },
+  role: {
+    type: [...USER_ROLES] as ["user", "operator", "admin"],
+    required: false,
+    defaultValue: "user",
+    input: false,
+    returned: true,
+  },
+  isVerified: {
+    type: "boolean",
+    required: false,
+    defaultValue: false,
+    input: false,
+    returned: true,
+  },
+} as const;
+
+export function validatePasswordComplexity(password: unknown): string | null {
+  if (typeof password !== "string" || password.length < 6) {
+    return "Password must be at least 6 characters long.";
+  }
+  if (!/[A-Z]/.test(password) || !/[a-z]/.test(password)) {
+    return "Password must contain at least one uppercase and one lowercase letter.";
+  }
+  return null;
+}
+
+export interface CreateAuthOptions {
+  secret: string;
+  baseURL: string;
+  clientUrl: string;
+  db: Db;
+  client: MongoClient;
+  googleClientId?: string;
+  googleClientSecret?: string;
+}
+
+export function createAuth(options: CreateAuthOptions) {
+  const googleEnabled = Boolean(options.googleClientId && options.googleClientSecret);
+
+  return betterAuth({
+    secret: options.secret,
+    baseURL: options.baseURL,
+    trustedOrigins: [options.clientUrl],
+    database: mongodbAdapter(options.db, { client: options.client }),
+    emailAndPassword: {
+      enabled: true,
+      minPasswordLength: 6,
+      maxPasswordLength: 128,
+      requireEmailVerification: false,
+    },
+    user: {
+      modelName: "users",
+      additionalFields: userAdditionalFields,
+    },
+    session: {
+      cookieCache: {
+        enabled: false,
+      },
+    },
+    ...(googleEnabled
+      ? {
+          socialProviders: {
+            google: {
+              clientId: options.googleClientId as string,
+              clientSecret: options.googleClientSecret as string,
+            },
+          },
+        }
+      : {}),
+    hooks: {
+      before: createAuthMiddleware(async (ctx) => {
+        if (ctx.path === "/sign-up/email") {
+          const body = (ctx.body ?? {}) as { password?: unknown };
+          const passwordError = validatePasswordComplexity(body.password);
+          if (passwordError) {
+            throw new APIError("BAD_REQUEST", { message: passwordError });
+          }
+        }
+      }),
+    },
+    plugins: [
+      jwt({
+        jwt: {
+          issuer: options.baseURL,
+          audience: options.baseURL,
+          expirationTime: JWT_EXPIRE_TIME,
+          definePayload: ({ user }) => ({
+            id: user.id,
+            email: user.email,
+          }),
+        },
+        jwks: {
+          keyPairConfig: { alg: JWT_ALGORITHM },
+        },
+      }),
+    ],
+  });
+}
+
+export type AuthInstance = ReturnType<typeof createAuth>;
+
+let authInstance: AuthInstance | null = null;
+
+export function initializeAuth(): AuthInstance {
+  if (authInstance) {
+    return authInstance;
+  }
+
+  if (!env.betterAuthSecret) {
+    throw new Error(
+      "BETTER_AUTH_SECRET is not configured. Set BETTER_AUTH_SECRET in the server environment (see .env.example) before starting the server.",
+    );
+  }
+
+  if (!env.betterAuthUrl) {
+    throw new Error(
+      "BETTER_AUTH_URL is not configured. Set BETTER_AUTH_URL in the server environment (see .env.example) before starting the server.",
+    );
+  }
+
+  authInstance = createAuth({
+    secret: env.betterAuthSecret,
+    baseURL: env.betterAuthUrl,
+    clientUrl: env.clientUrl,
+    db: getAdapterDb(),
+    client: getMongoClient(),
+    googleClientId: env.googleClientId,
+    googleClientSecret: env.googleClientSecret,
+  });
+
+  return authInstance;
+}
+
+export function getAuth(): AuthInstance {
+  if (!authInstance) {
+    throw new Error("Authentication is not initialized. Start the server so it can be initialized after the database connects.");
+  }
+  return authInstance;
+}

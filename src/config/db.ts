@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { MongoClient, type Db } from "mongodb";
 
 import { env } from "./env.js";
 
@@ -7,6 +8,32 @@ const MISSING_MONGODB_URI_MESSAGE =
   "(see .env.example) before starting the server.";
 
 let connectionPromise: Promise<boolean> | null = null;
+let mongoClient: MongoClient | null = null;
+let adapterDb: Db | null = null;
+
+export type MongoClientFactory = (uri: string) => Pick<MongoClient, "connect" | "db" | "close">;
+
+/**
+ * Returns the official-driver database handle shared with the Better Auth
+ * MongoDB adapter. Throws (without sensitive details) before connection.
+ */
+export function getAdapterDb(): Db {
+  if (!adapterDb) {
+    throw new Error(
+      "MongoDB adapter database is not connected. Start the server so the database connection is established first.",
+    );
+  }
+  return adapterDb;
+}
+
+export function getMongoClient(): MongoClient {
+  if (!mongoClient) {
+    throw new Error(
+      "MongoDB client is not connected. Start the server so the database connection is established first.",
+    );
+  }
+  return mongoClient;
+}
 
 export function isDatabaseConnected(): boolean {
   return mongoose.connection.readyState === 1;
@@ -19,16 +46,18 @@ mongoose.connection.on("disconnected", () => {
   console.warn("MongoDB disconnected");
 });
 
+export interface ConnectDatabaseOptions {
+  mongodbUri?: string;
+  createMongoClient?: MongoClientFactory;
+}
+
 mongoose.connection.on("error", (error: Error) => {
   console.error(`MongoDB connection error: ${error.name}`);
 });
 
-export interface ConnectDatabaseOptions {
-  mongodbUri?: string;
-}
-
 /**
- * Connects Mongoose to MongoDB exactly once.
+ * Connects Mongoose and the official MongoDB driver client (used by the
+ * Better Auth adapter) to the same database exactly once.
  *
  * - Throws a clear error when no MongoDB URI is configured.
  * - Throws a generic error when the connection fails; the underlying
@@ -51,13 +80,24 @@ export function connectDatabase(options: ConnectDatabaseOptions = {}): Promise<b
     return Promise.reject(new Error(MISSING_MONGODB_URI_MESSAGE));
   }
 
+  const createMongoClient: MongoClientFactory =
+    options.createMongoClient ?? ((uri: string) => new MongoClient(uri));
+
   connectionPromise = (async () => {
     try {
       await mongoose.connect(mongodbUri);
+
+      const client = createMongoClient(mongodbUri);
+      await client.connect();
+      mongoClient = client as MongoClient;
+      adapterDb = client.db();
+
       console.log("MongoDB connected");
       return true;
     } catch (error) {
       connectionPromise = null;
+      mongoClient = null;
+      adapterDb = null;
       throw new Error("Failed to connect to MongoDB", {
         cause: error instanceof Error ? error : undefined,
       });

@@ -3,18 +3,29 @@ import express from "express";
 
 import { errorHandler, notFoundHandler } from "./common/middleware/error-handler.js";
 import { env } from "./config/env.js";
+import { authHandler } from "./modules/auth/auth.routes.js";
 import { healthRouter } from "./modules/health/health.routes.js";
+import { usersRouter } from "./modules/users/user.routes.js";
 
 export const app = express();
 
 app.use(
   cors({
     origin: env.clientUrl,
+    credentials: true,
+    methods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
   }),
 );
+
+// Better Auth reads the raw request body itself, so its handler must be
+// mounted before express.json() (official Express integration).
+app.all("/api/auth/*", authHandler);
+
 app.use(express.json());
 
 app.use("/api/health", healthRouter);
+app.use("/api/users", usersRouter);
 
 app.use(notFoundHandler);
 app.use(errorHandler);

@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import mongoose from "mongoose";
 
-import { connectDatabase } from "../src/config/db.js";
+import { connectDatabase, type MongoClientFactory } from "../src/config/db.js";
 import { startServer } from "../src/server.js";
 
 const FAKE_URI = "mongodb://127.0.0.1:27017/krishihaat-test";
@@ -14,6 +14,15 @@ function stubConnect(implementation: () => Promise<unknown>): void {
     await implementation();
     return mongoose;
   }) as unknown as typeof mongoose.connect;
+}
+
+/** Fake official-driver client factory so tests never touch a real MongoDB. */
+function createFakeMongoClientFactory(): MongoClientFactory {
+  return (() => ({
+    connect: async () => ({}),
+    db: () => ({}),
+    close: async () => undefined,
+  })) as unknown as MongoClientFactory;
 }
 
 function restoreConnect(): void {
@@ -30,7 +39,9 @@ test("connectDatabase reports a generic failure without leaking the URI", async 
   });
 
   try {
-    await assert.rejects(connectDatabase({ mongodbUri: FAKE_URI }), (error: unknown) => {
+    await assert.rejects(
+      connectDatabase({ mongodbUri: FAKE_URI, createMongoClient: createFakeMongoClientFactory() }),
+      (error: unknown) => {
       assert.ok(error instanceof Error);
       assert.equal(error.message, "Failed to connect to MongoDB");
       assert.ok(!error.message.includes("hunter2"));
@@ -69,9 +80,10 @@ test("concurrent connectDatabase calls share a single connection attempt", async
   });
 
   try {
+    const fakeFactory = createFakeMongoClientFactory();
     const [first, second] = await Promise.all([
-      connectDatabase({ mongodbUri: FAKE_URI }),
-      connectDatabase({ mongodbUri: FAKE_URI }),
+      connectDatabase({ mongodbUri: FAKE_URI, createMongoClient: fakeFactory }),
+      connectDatabase({ mongodbUri: FAKE_URI, createMongoClient: fakeFactory }),
     ]);
 
     assert.equal(first, true);

@@ -65,6 +65,11 @@ function parseOptionalString(value: string | undefined): string | undefined {
   return trimmed ? trimmed : undefined;
 }
 
+function parseBaseUrl(value: string | undefined): string | undefined {
+  const parsed = parseOptionalString(value);
+  return parsed ? parsed.replace(/\/+$/, "") : undefined;
+}
+
 export const env = {
   nodeEnv: parseNodeEnvironment(process.env.NODE_ENV),
   port: parsePort(process.env.PORT),
@@ -73,6 +78,13 @@ export const env = {
   // src/config/db.ts so startup fails clearly instead of silently
   // pretending the database is connected. Never log this value.
   mongodbUri: parseOptionalString(process.env.MONGODB_URI),
+  // Better Auth (required before listening; enforced by initializeAuth()).
+  // Never log these values.
+  betterAuthSecret: parseOptionalString(process.env.BETTER_AUTH_SECRET),
+  betterAuthUrl: parseBaseUrl(process.env.BETTER_AUTH_URL),
+  // Google OAuth (optional: provider is only enabled when both are set).
+  googleClientId: parseOptionalString(process.env.GOOGLE_CLIENT_ID),
+  googleClientSecret: parseOptionalString(process.env.GOOGLE_CLIENT_SECRET),
 } as const;
 
 export const isProduction = env.nodeEnv === "production";

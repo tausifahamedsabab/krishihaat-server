@@ -1,0 +1,29 @@
+export const USER_ROLES = ["user", "operator", "admin"] as const;
+
+export type UserRole = (typeof USER_ROLES)[number];
+
+export interface AuthenticatedUser {
+  id: string;
+  name: string;
+  email: string;
+  image: string | null;
+  phone: string | null;
+  district: string | null;
+  address: string | null;
+  farmName: string | null;
+  role: UserRole;
+  isVerified: boolean;
+}
+
+export const ALLOWED_PROFILE_FIELDS = [
+  "name",
+  "image",
+  "phone",
+  "district",
+  "address",
+  "farmName",
+] as const;
+
+export type AllowedProfileField = (typeof ALLOWED_PROFILE_FIELDS)[number];
+
+export type ProfileUpdates = Partial<Record<AllowedProfileField, string>>;

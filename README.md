@@ -29,9 +29,12 @@ copy .env.example .env        # Windows cmd
 | Variable | Required | Default | Description |
 |---|---|---|---|
 | `MONGODB_URI` | **Yes — server refuses to start without it** | — | MongoDB connection string, e.g. `mongodb+srv://<username>:<password>@<cluster-host>/<database>?retryWrites=true&w=majority` |
+| `BETTER_AUTH_SECRET` | **Yes — server refuses to start without it** | — | Long random secret (generate locally; also encrypts JWT signing keys) |
+| `BETTER_AUTH_URL` | **Yes — server refuses to start without it** | — | Public base URL of this API, e.g. `http://localhost:5000` |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | No (both needed for Google sign-in) | — | Google OAuth Web client credentials |
 | `PORT` | No | `5000` | Port the API listens on |
 | `NODE_ENV` | No | `development` | `development` \| `test` \| `production` |
-| `CLIENT_URL` | No | `http://localhost:3000` | Public URL of the web client, used for CORS |
+| `CLIENT_URL` | No | `http://localhost:3000` | Public URL of the web client, used for CORS and Better Auth trusted origins |
 
 Security notes:
 
@@ -62,6 +65,43 @@ then starts accepting API traffic.
 
 Readiness responses never expose connection strings, credentials, or stack traces.
 
+## Authentication (Better Auth + JWT)
+
+- Better Auth is mounted at `/api/auth/*` (before `express.json()`), using the
+  official MongoDB adapter against the same database as Mongoose. Better Auth
+  owns the `users` collection (`user.modelName: "users"`) plus its internal
+  `session` / `account` / `verification` / `jwks` collections. There is no
+  second user collection; Mongoose models map onto `users`.
+- Additional user fields: `phone`, `district`, `address`, `farmName` (user
+  input) and server-owned `role` (`user` default) / `isVerified` (`false`
+  default) with `input: false` — they cannot be set from signup payloads,
+  profile updates, or OAuth profiles. Passwords need ≥6 chars with upper and
+  lower case.
+- The JWT plugin (`/api/auth/token`, `/api/auth/jwks`) issues 15-minute
+  EdDSA JWTs with a minimal payload. Express `verifyToken` verifies them
+  with `jose` against the remote JWKS (issuer/audience = `BETTER_AUTH_URL`),
+  then loads the current user/role from MongoDB by `sub`. Role guards:
+  `verifyUser`, `verifyOperator` (role operator **and** verified),
+  `verifyAdmin`. Missing/invalid token → 401; insufficient permission → 403.
+- Google sign-in is enabled only when both `GOOGLE_CLIENT_ID` and
+  `GOOGLE_CLIENT_SECRET` are set. In Google Cloud Console, add the redirect
+  URI `<BETTER_AUTH_URL>/api/auth/callback/google` and the client origin
+  (`CLIENT_URL`) as an authorized JavaScript origin.
+
+### First admin (trusted bootstrap, no public endpoint)
+
+There is deliberately no API to create the first admin. After registering
+your own account normally, promote it from a trusted local shell:
+
+```bash
+npm run admin:bootstrap -- you@example.com
+```
+
+This requires your local `.env` (`MONGODB_URI`) and is idempotent. Afterwards
+admins can verify operators / change roles via
+`PATCH /api/users/admin/:id/verify-operator` and
+`PATCH /api/users/admin/:id/role` (admin token required).
+
 ## Scripts
 
 | Command | Description |
@@ -72,6 +112,7 @@ Readiness responses never expose connection strings, credentials, or stack trace
 | `npm run lint` | Run ESLint |
 | `npm run typecheck` | TypeScript type check (source + tests) |
 | `npm test` | Run automated tests (Node test runner; MongoDB mocked — no Atlas credentials required) |
+| `npm run admin:bootstrap -- <email>` | Trusted one-time first-admin promotion (see Authentication) |
 
 ## Project structure
 

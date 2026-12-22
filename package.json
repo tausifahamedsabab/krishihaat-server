@@ -10,11 +10,16 @@
     "start": "node dist/server.js",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
-    "test": "node --import tsx --test tests/health.test.ts tests/db.test.ts"
+    "test": "node --import tsx --test tests/health.test.ts tests/db.test.ts tests/auth.test.ts",
+    "admin:bootstrap": "tsx scripts/promote-admin.ts"
   },
   "dependencies": {
+    "@better-auth/mongo-adapter": "^1.7.31",
+    "better-auth": "^1.7.31",
     "cors": "^2.8.5",
     "express": "^4.21.2",
+    "jose": "^6.3.1",
+    "mongodb": "^7.10.1",
     "mongoose": "^9.13.6"
   },
   "devDependencies": {

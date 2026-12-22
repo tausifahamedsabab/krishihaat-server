@@ -2,11 +2,13 @@ import type { Server } from "node:http";
 import { pathToFileURL } from "node:url";
 
 import { app } from "./app.js";
-import { connectDatabase } from "./config/db.js";
+import { initializeAuth } from "./config/auth.js";
+import { connectDatabase, type MongoClientFactory } from "./config/db.js";
 import { env } from "./config/env.js";
 
 export interface StartServerOptions {
   mongodbUri?: string;
+  createMongoClient?: MongoClientFactory;
   port?: number;
 }
 
@@ -15,7 +17,11 @@ export interface StartServerOptions {
  * Rejects (without listening) when the URI is missing or connecting fails.
  */
 export async function startServer(options: StartServerOptions = {}): Promise<Server> {
-  await connectDatabase({ mongodbUri: options.mongodbUri });
+  await connectDatabase({
+    mongodbUri: options.mongodbUri,
+    createMongoClient: options.createMongoClient,
+  });
+  initializeAuth();
 
   const port = options.port ?? env.port;
 
