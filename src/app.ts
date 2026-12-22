@@ -5,6 +5,8 @@ import { errorHandler, notFoundHandler } from "./common/middleware/error-handler
 import { env } from "./config/env.js";
 import { authHandler } from "./modules/auth/auth.routes.js";
 import { healthRouter } from "./modules/health/health.routes.js";
+import { ordersRouter } from "./modules/orders/order.routes.js";
+import { paymentsRouter } from "./modules/payments/payment.routes.js";
 import { usersRouter } from "./modules/users/user.routes.js";
 
 export const app = express();
@@ -26,6 +28,8 @@ app.use(express.json());
 
 app.use("/api/health", healthRouter);
 app.use("/api/users", usersRouter);
+app.use("/api/orders", ordersRouter);
+app.use("/api/payments", paymentsRouter);
 
 app.use(notFoundHandler);
 app.use(errorHandler);

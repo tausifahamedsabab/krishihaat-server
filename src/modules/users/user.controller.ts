@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from "express";
 
 import { HttpError } from "../../common/http-error.js";
+import { getBuyerOrderStats } from "../orders/order.service.js";
 import {
   parseUserRole,
   setOperatorVerification,
@@ -14,6 +15,16 @@ function asRecord(value: unknown): Record<string, unknown> {
 
 export async function getMe(req: Request, res: Response): Promise<void> {
   res.status(200).json({ success: true, data: req.user });
+}
+
+export async function getMyStats(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    if (!req.user) throw new HttpError(401, "Unauthorized");
+    const stats = await getBuyerOrderStats(req.user.id);
+    res.status(200).json({ success: true, data: stats });
+  } catch (error) {
+    next(error);
+  }
 }
 
 export async function patchMe(req: Request, res: Response, next: NextFunction): Promise<void> {
