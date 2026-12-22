@@ -1,16 +1,19 @@
 import { Router } from "express";
 
 import { verifyToken } from "../../common/middleware/auth.js";
-import { verifyOperator } from "../../common/middleware/roles.js";
+import { verifyAdmin, verifyOperator } from "../../common/middleware/roles.js";
 import {
   createBatch,
+  getAdminBatch,
   getBatchOrders,
   getMine,
   getPublicBatch,
   getStats,
+  listAdmin,
   listMine,
   listPublic,
   removeBatch,
+  updateAdminBatchStatus,
   updateBatch,
   updateBatchStatus,
 } from "./batch.controller.js";
@@ -29,6 +32,11 @@ batchesRouter.patch("/:id/status", verifyToken, verifyOperator, updateBatchStatu
 batchesRouter.patch("/:id", verifyToken, verifyOperator, updateBatch);
 batchesRouter.delete("/:id", verifyToken, verifyOperator, removeBatch);
 batchesRouter.get("/:id/orders", verifyToken, verifyOperator, getBatchOrders);
+
+// Admin oversight (registered before the public /:id detail)
+batchesRouter.get("/admin/list", verifyToken, verifyAdmin, listAdmin);
+batchesRouter.get("/admin/:id", verifyToken, verifyAdmin, getAdminBatch);
+batchesRouter.patch("/admin/:id/status", verifyToken, verifyAdmin, updateAdminBatchStatus);
 
 // Public detail (registered last so /mine and /stats win)
 batchesRouter.get("/:id", getPublicBatch);

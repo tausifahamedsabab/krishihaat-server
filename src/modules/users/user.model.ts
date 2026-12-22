@@ -13,6 +13,7 @@ export interface UserDocumentFields {
   farmName?: string | null;
   role: (typeof USER_ROLES)[number];
   isVerified: boolean;
+  operatorRejectionReason?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -35,6 +36,7 @@ const userSchema = new Schema<UserDocumentFields>(
     farmName: { type: String, trim: true, default: undefined },
     role: { type: String, enum: USER_ROLES, required: true, default: "user", index: true },
     isVerified: { type: Boolean, required: true, default: false },
+    operatorRejectionReason: { type: String, trim: true, maxlength: 300, default: undefined },
   },
   {
     collection: "users",

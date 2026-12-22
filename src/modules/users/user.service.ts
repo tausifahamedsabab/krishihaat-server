@@ -76,7 +76,22 @@ export function parseUserRole(value: unknown): UserRole {
 
 export async function setUserRole(targetUserId: string, role: UserRole) {
   const validRole = parseUserRole(role);
+
+  // Admin role can only be granted through the trusted local bootstrap
+  // script — never through this API.
+  if (validRole === "admin") {
+    throw new HttpError(400, "Admin role can only be granted through the trusted bootstrap process.");
+  }
+
   assertValidUserId(targetUserId);
+
+  const target = (await UserModel.findById(targetUserId).select("role").lean()) as UserLeanDocument | null;
+  if (!target) {
+    throw new HttpError(404, "User not found.");
+  }
+  if (target.role === "admin") {
+    throw new HttpError(403, "Admin accounts cannot be modified through this endpoint.");
+  }
 
   const updated = (await UserModel.findByIdAndUpdate(
     targetUserId,
@@ -91,12 +106,24 @@ export async function setUserRole(targetUserId: string, role: UserRole) {
   return serializeAuthenticatedUser(updated);
 }
 
-export async function setOperatorVerification(targetUserId: string, verified: boolean) {
+export async function setOperatorVerification(
+  targetUserId: string,
+  verified: boolean,
+  rejectionReason?: string,
+) {
   assertValidUserId(targetUserId);
 
+  let normalizedReason: string | undefined;
+  if (!verified && rejectionReason !== undefined) {
+    normalizedReason = rejectionReason.trim();
+    if (normalizedReason.length > 300) {
+      throw new HttpError(400, "Rejection reason is too long.");
+    }
+  }
+
   const update = verified
-    ? { $set: { role: "operator" as const, isVerified: true } }
-    : { $set: { isVerified: false } };
+    ? { $set: { role: "operator" as const, isVerified: true, operatorRejectionReason: null } }
+    : { $set: { isVerified: false, operatorRejectionReason: normalizedReason ?? null } };
 
   const updated = (await UserModel.findByIdAndUpdate(targetUserId, update, {
     returnDocument: "after",
@@ -126,4 +153,79 @@ export async function bootstrapFirstAdminByEmail(email: string) {
   }
 
   return serializeAuthenticatedUser(updated);
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function serializeAdminUser(user: UserLeanDocument) {
+  return {
+    ...serializeAuthenticatedUser(user),
+    emailVerified: user.emailVerified,
+    operatorRejectionReason: user.operatorRejectionReason ?? null,
+    createdAt: user.createdAt,
+    updatedAt: user.updatedAt,
+  };
+}
+
+export async function listAdminUsers(options: {
+  page: number;
+  limit: number;
+  q?: string;
+  role?: string;
+  verification?: string;
+}) {
+  const filter: Record<string, unknown> = {};
+
+  if (options.q) {
+    const pattern = escapeRegExp(options.q);
+    filter.$or = [
+      { name: { $regex: pattern, $options: "i" } },
+      { email: { $regex: pattern, $options: "i" } },
+    ];
+  }
+
+  if (options.role) {
+    if (!(USER_ROLES as readonly string[]).includes(options.role)) {
+      throw new HttpError(400, `Role must be one of: ${USER_ROLES.join(", ")}.`);
+    }
+    filter.role = options.role;
+  }
+
+  if (options.verification === "verified") {
+    filter.isVerified = true;
+  } else if (options.verification === "unverified") {
+    filter.isVerified = false;
+  } else if (options.verification === "pending_operator") {
+    filter.role = "user";
+    filter.isVerified = false;
+    filter.farmName = { $exists: true, $nin: [null, ""] };
+  } else if (options.verification) {
+    throw new HttpError(400, "Verification filter must be verified, unverified or pending_operator.");
+  }
+
+  const skip = (options.page - 1) * options.limit;
+  const [total, users] = await Promise.all([
+    UserModel.countDocuments(filter),
+    UserModel.find(filter).sort({ createdAt: -1 }).skip(skip).limit(options.limit).lean(),
+  ]);
+
+  return {
+    data: (users as unknown as UserLeanDocument[]).map(serializeAdminUser),
+    pagination: {
+      page: options.page,
+      limit: options.limit,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / options.limit)),
+    },
+  };
+}
+
+export async function getAdminUserById(id: string) {
+  if (!mongoose.Types.ObjectId.isValid(id)) {
+    return null;
+  }
+  const user = (await UserModel.findById(id).lean()) as UserLeanDocument | null;
+  return user ? serializeAdminUser(user) : null;
 }

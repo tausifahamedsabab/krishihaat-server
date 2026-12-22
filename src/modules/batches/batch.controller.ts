@@ -7,7 +7,9 @@ import {
   deleteOwnBatch,
   getOperatorStats,
   getOwnBatch,
+  getAdminBatchById,
   getPublicBatchById,
+  listAdminBatches,
   listBatchOrders,
   listOwnBatches,
   listPublicBatches,
@@ -131,6 +133,48 @@ export async function removeBatch(req: Request, res: Response, next: NextFunctio
     const user = requireUser(req);
     await deleteOwnBatch(user.id, req.params.id);
     res.status(200).json({ success: true, message: "Batch deleted" });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function listAdmin(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const { page, limit } = parsePagination(req.query.page, req.query.limit);
+    const result = await listAdminBatches({
+      page,
+      limit,
+      q: typeof req.query.q === "string" ? req.query.q : undefined,
+      category: typeof req.query.category === "string" ? req.query.category : undefined,
+      district: typeof req.query.district === "string" ? req.query.district : undefined,
+      status: typeof req.query.status === "string" ? req.query.status : undefined,
+      cropId: typeof req.query.cropId === "string" ? req.query.cropId : undefined,
+    });
+    res.status(200).json({ success: true, data: result.data, pagination: result.pagination });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function getAdminBatch(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const batch = await getAdminBatchById(req.params.id);
+    if (!batch) throw new HttpError(404, "Batch not found.");
+    res.status(200).json({ success: true, data: batch });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function updateAdminBatchStatus(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  try {
+    const targetStatus = parseBatchStatus(asRecord(req.body).status);
+    const batch = await transitionBatchStatus(req.params.id, targetStatus);
+    res.status(200).json({ success: true, message: `Batch is now ${targetStatus}`, data: batch });
   } catch (error) {
     next(error);
   }

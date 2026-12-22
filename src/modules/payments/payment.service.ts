@@ -82,6 +82,113 @@ export async function listBuyerPayments(
   };
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export async function listAdminPayments(options: {
+  page: number;
+  limit: number;
+  q?: string;
+  status?: string;
+  dateFrom?: string;
+  dateTo?: string;
+}) {
+  const filter: Record<string, unknown> = {};
+
+  if (options.status) {
+    if (!(PAYMENT_STATUSES as readonly string[]).includes(options.status)) {
+      throw new HttpError(400, `Status must be one of: ${PAYMENT_STATUSES.join(", ")}.`);
+    }
+    filter.status = options.status;
+  }
+
+  if (options.q) {
+    const orClauses: Record<string, unknown>[] = [
+      { tranId: { $regex: escapeRegExp(options.q), $options: "i" } },
+    ];
+    if (mongoose.Types.ObjectId.isValid(options.q)) {
+      orClauses.push({ order: options.q });
+      orClauses.push({ _id: options.q });
+    }
+    filter.$or = orClauses;
+  }
+
+  const createdAt: Record<string, Date> = {};
+  if (options.dateFrom) {
+    const from = new Date(options.dateFrom);
+    if (Number.isNaN(from.getTime())) throw new HttpError(400, "dateFrom must be a valid date.");
+    createdAt.$gte = from;
+  }
+  if (options.dateTo) {
+    const to = new Date(options.dateTo);
+    if (Number.isNaN(to.getTime())) throw new HttpError(400, "dateTo must be a valid date.");
+    createdAt.$lte = to;
+  }
+  if (Object.keys(createdAt).length > 0) {
+    filter.createdAt = createdAt;
+  }
+
+  const skip = (options.page - 1) * options.limit;
+  const [total, payments] = await Promise.all([
+    PaymentModel.countDocuments(filter),
+    PaymentModel.find(filter)
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(options.limit)
+      .populate("order", "status quantityKg totalAmount")
+      .populate("user", "name email role")
+      .lean(),
+  ]);
+
+  return {
+    data: (payments as unknown as AdminPaymentLean[]).map(serializeAdminPayment),
+    pagination: {
+      page: options.page,
+      limit: options.limit,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / options.limit)),
+    },
+  };
+}
+
+interface AdminPaymentLean extends Omit<PaymentLean, "user"> {
+  user: Types.ObjectId | { _id: Types.ObjectId; name: string; email: string; role: string };
+}
+
+export function serializeAdminPayment(payment: AdminPaymentLean) {
+  const userValue = payment.user as AdminPaymentLean["user"];
+  const populatedUser =
+    userValue && typeof userValue === "object" && "_id" in userValue
+      ? (userValue as { _id: Types.ObjectId; name: string; email: string; role: string })
+      : null;
+
+  return {
+    ...serializePayment(payment as unknown as PaymentLean),
+    user: populatedUser
+      ? {
+          id: String(populatedUser._id),
+          name: populatedUser.name,
+          email: populatedUser.email,
+          role: populatedUser.role,
+        }
+      : { id: String(userValue) },
+  };
+}
+
+export async function getAdminPaymentById(paymentId: string) {
+  if (!mongoose.Types.ObjectId.isValid(paymentId)) {
+    return null;
+  }
+
+  const payment = (await PaymentModel.findById(paymentId)
+    .populate("order", "status quantityKg totalAmount")
+    .populate("user", "name email role")
+    .lean()) as AdminPaymentLean | null;
+
+  return payment ? serializeAdminPayment(payment) : null;
+}
+
 export async function getBuyerPaymentById(userId: string, paymentId: string) {
   if (!mongoose.Types.ObjectId.isValid(paymentId)) {
     return null;

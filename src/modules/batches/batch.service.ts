@@ -50,7 +50,11 @@ export function serializeBatch(batch: BatchLean) {
     farmVerified: batch.farmVerified,
     imageUrl: batch.imageUrl ?? null,
     description: batch.description ?? null,
-    operatorId: String(batch.operator),
+    operatorId: String(
+      batch.operator && typeof batch.operator === "object" && "_id" in batch.operator
+        ? (batch.operator as unknown as { _id: Types.ObjectId })._id
+        : batch.operator,
+    ),
     createdAt: batch.createdAt,
     updatedAt: batch.updatedAt,
   };
@@ -671,4 +675,153 @@ export async function getPublicBatchById(id: string) {
     .populate("crop", CROP_POPULATE_FIELDS)
     .lean()) as BatchLean | null;
   return batch ? serializeBatch(batch) : null;
+}
+
+interface BatchOrderSummaryRow {
+  _id: Types.ObjectId;
+  totalOrders: number;
+  pendingOrders: number;
+  paidOrders: number;
+  paidRevenue: number;
+}
+
+async function getOrderSummariesByBatchId(batchIds: Types.ObjectId[]) {
+  if (batchIds.length === 0) return new Map<string, BatchOrderSummaryRow>();
+
+  const rows = (await OrderModel.aggregate([
+    { $match: { batch: { $in: batchIds } } },
+    {
+      $group: {
+        _id: "$batch",
+        totalOrders: { $sum: 1 },
+        pendingOrders: { $sum: { $cond: [{ $eq: ["$status", "pending_payment"] }, 1, 0] } },
+        paidOrders: { $sum: { $cond: [{ $eq: ["$status", "paid"] }, 1, 0] } },
+        paidRevenue: { $sum: { $cond: [{ $eq: ["$status", "paid"] }, "$totalAmount", 0] } },
+      },
+    },
+  ])) as BatchOrderSummaryRow[];
+
+  return new Map(rows.map((row) => [String(row._id), row]));
+}
+
+function serializeBatchWithOperator(batch: BatchLean) {
+  const operatorValue = batch.operator as unknown as
+    | { _id: Types.ObjectId; name: string; email: string; farmName?: string | null; role: string; isVerified: boolean }
+    | Types.ObjectId;
+  const populatedOperator =
+    operatorValue && typeof operatorValue === "object" && "_id" in operatorValue
+      ? (operatorValue as { _id: Types.ObjectId; name: string; email: string; farmName?: string | null; role: string; isVerified: boolean })
+      : null;
+
+  return {
+    ...serializeBatch(batch),
+    operator: populatedOperator
+      ? {
+          id: String(populatedOperator._id),
+          name: populatedOperator.name,
+          email: populatedOperator.email,
+          farmName: populatedOperator.farmName ?? null,
+          role: populatedOperator.role,
+          isVerified: populatedOperator.isVerified,
+        }
+      : { id: String(operatorValue) },
+  };
+}
+
+export async function listAdminBatches(options: {
+  page: number;
+  limit: number;
+  q?: string;
+  category?: string;
+  district?: string;
+  status?: string;
+  cropId?: string;
+}) {
+  const filter: Record<string, unknown> = {};
+
+  if (options.status) {
+    if (options.status === "SoldOut") {
+      filter.status = "Open";
+      filter.availableKg = 0;
+    } else if ((BATCH_STATUSES as readonly string[]).includes(options.status)) {
+      filter.status = options.status;
+    } else {
+      throw new HttpError(400, `Status must be one of: ${BATCH_STATUSES.join(", ")}, SoldOut.`);
+    }
+  }
+  if (options.category) filter.category = options.category;
+  if (options.district) filter.district = options.district;
+  if (options.cropId) {
+    if (!mongoose.Types.ObjectId.isValid(options.cropId)) {
+      throw new HttpError(400, "cropId must be a valid identifier.");
+    }
+    filter.crop = options.cropId;
+  }
+  if (options.q) {
+    const pattern = escapeRegExp(options.q);
+    filter.$or = [
+      { title: { $regex: pattern, $options: "i" } },
+      { cropName: { $regex: pattern, $options: "i" } },
+      { farmName: { $regex: pattern, $options: "i" } },
+    ];
+  }
+
+  const skip = (options.page - 1) * options.limit;
+  const [total, batches] = await Promise.all([
+    BatchModel.countDocuments(filter),
+    BatchModel.find(filter)
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(options.limit)
+      .populate("crop", CROP_POPULATE_FIELDS)
+      .populate("operator", "name email farmName role isVerified")
+      .lean(),
+  ]);
+
+  const leanBatches = batches as unknown as BatchLean[];
+  const summaries = await getOrderSummariesByBatchId(leanBatches.map((batch) => batch._id));
+
+  return {
+    data: leanBatches.map((batch) => {
+      const summary = summaries.get(String(batch._id));
+      return {
+        ...serializeBatchWithOperator(batch),
+        orderSummary: {
+          totalOrders: summary?.totalOrders ?? 0,
+          pendingOrders: summary?.pendingOrders ?? 0,
+          paidOrders: summary?.paidOrders ?? 0,
+          paidRevenue: summary?.paidRevenue ?? 0,
+        },
+      };
+    }),
+    pagination: {
+      page: options.page,
+      limit: options.limit,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / options.limit)),
+    },
+  };
+}
+
+export async function getAdminBatchById(id: string) {
+  if (!mongoose.Types.ObjectId.isValid(id)) return null;
+
+  const batch = (await BatchModel.findById(id)
+    .populate("crop", CROP_POPULATE_FIELDS)
+    .populate("operator", "name email farmName role isVerified")
+    .lean()) as BatchLean | null;
+  if (!batch) return null;
+
+  const summaries = await getOrderSummariesByBatchId([batch._id]);
+  const summary = summaries.get(String(batch._id));
+
+  return {
+    ...serializeBatchWithOperator(batch),
+    orderSummary: {
+      totalOrders: summary?.totalOrders ?? 0,
+      pendingOrders: summary?.pendingOrders ?? 0,
+      paidOrders: summary?.paidOrders ?? 0,
+      paidRevenue: summary?.paidRevenue ?? 0,
+    },
+  };
 }

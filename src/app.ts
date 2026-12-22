@@ -4,6 +4,7 @@ import express from "express";
 import { errorHandler, notFoundHandler } from "./common/middleware/error-handler.js";
 import { env } from "./config/env.js";
 import { authHandler } from "./modules/auth/auth.routes.js";
+import { adminRouter } from "./modules/admin/admin.routes.js";
 import { batchesRouter } from "./modules/batches/batch.routes.js";
 import { cropsRouter } from "./modules/crops/crop.routes.js";
 import { healthRouter } from "./modules/health/health.routes.js";
@@ -36,6 +37,7 @@ app.use("/api/payments", paymentsRouter);
 app.use("/api/crops", cropsRouter);
 app.use("/api/batches", batchesRouter);
 app.use("/api/uploads", uploadsRouter);
+app.use("/api/admin", adminRouter);
 
 app.use(notFoundHandler);
 app.use(errorHandler);
