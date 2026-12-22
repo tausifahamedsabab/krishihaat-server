@@ -125,8 +125,19 @@ export function validateBatchForOrder(batch: BatchLean | null, now: Date = new D
   if (batch.status !== "Open") {
     throw new HttpError(409, "This batch is not open for pre-orders.");
   }
-  if (startOfUtcDay(batch.harvestDate) < startOfUtcDay(now)) {
-    throw new HttpError(409, "The harvest date for this batch has already passed.");
+  // Ready batches are harvested/prepared stock, so a harvest date today or
+  // in the past stays orderable. Upcoming batches (including legacy
+  // documents without listingType) require a strictly future UTC day.
+  const listingType = batch.listingType ?? "upcoming";
+  if (listingType === "upcoming") {
+    const harvestDay = startOfUtcDay(batch.harvestDate);
+    const today = startOfUtcDay(now);
+    if (harvestDay < today) {
+      throw new HttpError(409, "The harvest date for this batch has already passed.");
+    }
+    if (harvestDay === today) {
+      throw new HttpError(409, "Upcoming batches require a harvest date strictly in the future.");
+    }
   }
   return batch;
 }

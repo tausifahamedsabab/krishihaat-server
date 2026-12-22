@@ -281,6 +281,70 @@ test("legacy orders without orderType serialize as preorder", () => {
   assert.equal(serialized.orderType, "preorder");
 });
 
+test("ready batches create Normal Orders with today's or a past harvest date", async () => {
+  // Yesterday's harvest date is still orderable for ready stock.
+  let flow = stubOrderCreation({ listingType: "ready", harvestDate: new Date(Date.now() - 86400000) });
+  try {
+    const order = await createBuyerOrder(USER_ID, validInput);
+    assert.equal(order.orderType, "normal");
+    assert.equal(flow.captured()?.orderType, "normal");
+  } finally {
+    flow.restore();
+  }
+
+  // Harvest date today counts as ready too.
+  flow = stubOrderCreation({ listingType: "ready", harvestDate: new Date() });
+  try {
+    const order = await createBuyerOrder(USER_ID, validInput);
+    assert.equal(order.orderType, "normal");
+  } finally {
+    flow.restore();
+  }
+});
+
+test("upcoming batches reject ordering on or after the harvest day", () => {
+  assert.throws(
+    () => validateBatchForOrder(fakeBatch({ listingType: "upcoming", harvestDate: new Date() }) as never),
+    /strictly in the future/,
+  );
+  assert.throws(
+    () => validateBatchForOrder(fakeBatch({ listingType: "upcoming", harvestDate: new Date(Date.now() - 86400000) }) as never),
+    /already passed/,
+  );
+  assert.doesNotThrow(() =>
+    validateBatchForOrder(fakeBatch({ listingType: "upcoming" }) as never),
+  );
+});
+
+test("legacy batches without listingType are treated as upcoming for ordering", () => {
+  assert.throws(
+    () => validateBatchForOrder(fakeBatch({ harvestDate: new Date(Date.now() - 86400000) }) as never),
+    /already passed/,
+  );
+  assert.throws(
+    () => validateBatchForOrder(fakeBatch({ harvestDate: new Date() }) as never),
+    /strictly in the future/,
+  );
+  assert.doesNotThrow(() => validateBatchForOrder(fakeBatch() as never));
+});
+
+test("ready batches keep the existing Open-status and quantity validations", async () => {
+  assert.throws(
+    () =>
+      validateBatchForOrder(
+        fakeBatch({ listingType: "ready", harvestDate: new Date(Date.now() - 86400000), status: "Dispatched" }) as never,
+      ),
+    /not open/,
+  );
+
+  const flow = stubOrderCreation({ listingType: "ready", harvestDate: new Date(Date.now() - 86400000) });
+  try {
+    await assert.rejects(createBuyerOrder(USER_ID, { ...validInput, quantityKg: 5000 }), /Only 840 kg is available/);
+  } finally {
+    flow.restore();
+  }
+});
+
 test("createBuyerOrder rejects an unknown batch id format with 404", async () => {
   await assert.rejects(
     createBuyerOrder(USER_ID, { ...validInput, batchId: "not-an-id" }),
