@@ -70,6 +70,16 @@ function parseBaseUrl(value: string | undefined): string | undefined {
   return parsed ? parsed.replace(/\/+$/, "") : undefined;
 }
 
+function parseBooleanEnv(value: string | undefined, defaultValue: boolean): boolean {
+  if (value === undefined || value.trim() === "") {
+    return defaultValue;
+  }
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "true" || normalized === "1") return true;
+  if (normalized === "false" || normalized === "0") return false;
+  throw new Error(`Invalid boolean environment value "${value}". Expected true/false/1/0.`);
+}
+
 export const env = {
   nodeEnv: parseNodeEnvironment(process.env.NODE_ENV),
   port: parsePort(process.env.PORT),
@@ -95,6 +105,9 @@ export const env = {
   // Gemini — server only.
   geminiApiKey: parseOptionalString(process.env.GEMINI_API_KEY),
   geminiModel: parseOptionalString(process.env.GEMINI_MODEL) ?? "gemini-3.5-flash-lite",
+  // Maintenance mode: when true, public API routes return 503 MAINTENANCE_MODE.
+  // /api/health remains accessible; verified DB-backed admins may bypass.
+  maintenanceMode: parseBooleanEnv(process.env.MAINTENANCE_MODE, false),
 } as const;
 
 export const isProduction = env.nodeEnv === "production";

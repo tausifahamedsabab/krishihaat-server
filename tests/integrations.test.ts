@@ -8,6 +8,7 @@ import {
   parseAiChatInput,
   resetAiRateLimit,
 } from "../src/modules/ai/ai.service.js";
+import { HttpError } from "../src/common/http-error.js";
 import { BatchModel } from "../src/modules/batches/batch.model.js";
 import { listPublicBatches } from "../src/modules/batches/batch.service.js";
 import { CropModel } from "../src/modules/crops/crop.model.js";
@@ -555,35 +556,62 @@ test("upstream 404 (model unavailable) is logged safely and surfaced as generic 
   }
 });
 
-test("upstream 429 and 503 are logged with their statuses and surfaced as generic 502", async () => {
+test("upstream 429 and 503 are mapped to safe 429/503 responses", async () => {
   const restoreBatches = stubBatchesForAi();
   resetAiRateLimit();
 
   try {
-    for (const upstreamStatus of [429, 503]) {
-      const logs = await captureErrorLogs(async () => {
-        await assert.rejects(
-          askAssistant(
-            `user-upstream-${upstreamStatus}`,
-            { message: "hello", history: [] },
-            {
-              apiKey: "FAKESECRETKEY123",
-              model: "gemini-3.5-flash-lite",
-              fetchImpl: (async () =>
-                fakeResponse(
-                  { error: { status: upstreamStatus === 429 ? "RESOURCE_EXHAUSTED" : "UNAVAILABLE", message: "try later" } },
-                  false,
-                  upstreamStatus,
-                )) as unknown as typeof fetch,
-            },
-          ),
-          /unavailable right now/,
-        );
-      });
+    // 429/quota -> safe 429 (rate limited), no provider details leaked.
+    const logs429 = await captureErrorLogs(async () => {
+      await assert.rejects(
+        askAssistant(
+          "user-upstream-429",
+          { message: "hello", history: [] },
+          {
+            apiKey: "FAKESECRETKEY123",
+            model: "gemini-3.5-flash-lite",
+            fetchImpl: (async () =>
+              fakeResponse(
+                { error: { status: "RESOURCE_EXHAUSTED", message: "try later" } },
+                false,
+                429,
+              )) as unknown as typeof fetch,
+          },
+        ),
+        (err: unknown) =>
+          err instanceof HttpError &&
+          err.status === 429 &&
+          /busy right now|try again/i.test(err.message) &&
+          !/try later|RESOURCE_EXHAUSTED|FAKESECRETKEY123/.test(err.message),
+      );
+    });
+    assert.ok(logs429.includes("status=429"), logs429);
 
-      assert.ok(logs.includes(`status=${upstreamStatus}`), logs);
-      assert.ok(!logs.includes("FAKESECRETKEY123"), "logs must not contain the API key");
-    }
+    // 503/unavailable -> safe 503.
+    const logs503 = await captureErrorLogs(async () => {
+      await assert.rejects(
+        askAssistant(
+          "user-upstream-503",
+          { message: "hello", history: [] },
+          {
+            apiKey: "FAKESECRETKEY123",
+            model: "gemini-3.5-flash-lite",
+            fetchImpl: (async () =>
+              fakeResponse(
+                { error: { status: "UNAVAILABLE", message: "try later" } },
+                false,
+                503,
+              )) as unknown as typeof fetch,
+          },
+        ),
+        (err: unknown) =>
+          err instanceof HttpError &&
+          err.status === 503 &&
+          /unavailable right now/i.test(err.message) &&
+          !/try later|UNAVAILABLE|FAKESECRETKEY123/.test(err.message),
+      );
+    });
+    assert.ok(logs503.includes("status=503"), logs503);
   } finally {
     restoreBatches();
     resetAiRateLimit();

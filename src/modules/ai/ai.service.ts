@@ -33,7 +33,12 @@ function checkRateLimit(userId: string, now: number): void {
 
   if (entry.timestamps.length >= RATE_LIMIT_PER_MINUTE) {
     rateLimitStore.set(userId, entry);
-    throw new HttpError(429, "Too many assistant requests. Please wait a minute and try again.");
+    const oldest = Math.min(...entry.timestamps);
+    const retryAfterSeconds = Math.max(1, Math.ceil((oldest + RATE_WINDOW_MS - now) / 1000));
+    throw new HttpError(429, "Too many assistant requests. Please wait a moment and try again.", {
+      code: "RATE_LIMITED",
+      retryAfterSeconds,
+    });
   }
 
   entry.timestamps.push(now);
@@ -93,6 +98,8 @@ export interface AskAssistantDeps {
   fetchImpl?: typeof fetch;
   now?: number;
   timeoutMs?: number;
+  /** Test seam: provide context batches without hitting the database. */
+  contextBatches?: Record<string, unknown>[];
 }
 
 export const GEMINI_REQUEST_TIMEOUT_MS = 30_000;
@@ -128,11 +135,11 @@ export async function askAssistant(
   }
   const model = deps.model ?? env.geminiModel;
 
-  const openBatches = (await BatchModel.find({ status: "Open", availableKg: { $gt: 0 } })
+  const openBatches = deps.contextBatches ?? ((await BatchModel.find({ status: "Open", availableKg: { $gt: 0 } })
     .sort({ harvestDate: 1 })
     .limit(8)
     .select("title cropName category district harvestDate pricePerKg deliveryCharge minOrderKg availableKg totalKg farmName status")
-    .lean()) as unknown as Record<string, unknown>[];
+    .lean()) as unknown as Record<string, unknown>[]);
 
   const contextText = JSON.stringify(openBatches);
   const prompt = [
@@ -176,10 +183,14 @@ export async function askAssistant(
       console.error(
         `Gemini request timed out: model=${model} timeoutMs=${timeoutMs} error=${name}`,
       );
-    } else {
-      console.error(`Gemini request failed: model=${model} networkError=${name}`);
+      throw new HttpError(503, "The AI assistant is unavailable right now. Please try again.", {
+        code: "AI_TIMEOUT",
+      });
     }
-    throw new HttpError(502, "AI assistant is unavailable right now.");
+    console.error(`Gemini request failed: model=${model} networkError=${name}`);
+    throw new HttpError(503, "AI assistant is unavailable right now. Please try again later.", {
+      code: "AI_UNAVAILABLE",
+    });
   }
 
   if (!response.ok) {
@@ -196,7 +207,33 @@ export async function askAssistant(
       `Gemini request failed: model=${model} status=${response.status} upstreamStatus=${upstreamStatus}` +
         (upstreamMessage ? ` upstreamMessage=${upstreamMessage}` : ""),
     );
-    throw new HttpError(502, "AI assistant is unavailable right now.");
+
+    // Quota / rate limit from provider: surface as 429 with real retry interval only.
+    if (response.status === 429 || upstreamStatus === "RESOURCE_EXHAUSTED") {
+      const retryAfterHeader = response.headers?.get?.("retry-after") ?? null;
+      const retryAfterSeconds = retryAfterHeader ? Number(retryAfterHeader) : NaN;
+      const options =
+        Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+          ? { code: "AI_RATE_LIMITED", retryAfterSeconds: Math.ceil(retryAfterSeconds) }
+          : { code: "AI_RATE_LIMITED" };
+      throw new HttpError(429, "The AI assistant is busy right now. Please try again shortly.", options);
+    }
+
+    // Invalid provider config/credentials: keep details server-side.
+    if (response.status === 401 || response.status === 403) {
+      throw new HttpError(503, "AI assistant is not available right now.", { code: "AI_UNAVAILABLE" });
+    }
+
+    // Upstream overload / transient failure.
+    if (response.status >= 500 || response.status === 408) {
+      throw new HttpError(503, "AI assistant is unavailable right now. Please try again later.", {
+        code: "AI_UNAVAILABLE",
+      });
+    }
+
+    throw new HttpError(502, "AI assistant is unavailable right now. Please try again.", {
+      code: "AI_BAD_UPSTREAM",
+    });
   }
 
   const payload = (await response.json().catch(() => null)) as GeminiResponseShape | null;

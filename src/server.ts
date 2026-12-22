@@ -32,6 +32,13 @@ export async function startServer(options: StartServerOptions = {}): Promise<Ser
       );
       resolve(server);
     });
+
+    // Explicit, generous timeouts (do not terminate normal AI/upload/payment flows).
+    // requestTimeout is the full request lifetime; keep it above AI upstream timeout (30s).
+    server.requestTimeout = 120_000;
+    server.headersTimeout = 125_000;
+    server.keepAliveTimeout = 70_000;
+
     server.once("error", reject);
   });
 }

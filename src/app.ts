@@ -2,6 +2,7 @@ import cors from "cors";
 import express from "express";
 
 import { errorHandler, notFoundHandler } from "./common/middleware/error-handler.js";
+import { maintenanceMode } from "./common/middleware/maintenance.js";
 import { env } from "./config/env.js";
 import { authHandler } from "./modules/auth/auth.routes.js";
 import { adminRouter } from "./modules/admin/admin.routes.js";
@@ -26,12 +27,18 @@ app.use(
   }),
 );
 
+// Maintenance guard: returns 503 MAINTENANCE_MODE for non-health, non-auth API
+// requests unless the caller is a DB-verified admin. Mounted before route handlers.
+app.use("/api", maintenanceMode);
+
 // Better Auth reads the raw request body itself, so its handler must be
 // mounted before express.json() (official Express integration).
 app.all("/api/auth/*", authHandler);
 
-app.use(express.json());
-app.use(express.urlencoded({ extended: false }));
+// Body limits keep oversized payloads bounded; oversized/invalid JSON is mapped by
+// the global error handler (413/400) without leaking internals.
+app.use(express.json({ limit: "1mb" }));
+app.use(express.urlencoded({ extended: false, limit: "1mb" }));
 
 app.use("/api/health", healthRouter);
 app.use("/api/users", usersRouter);

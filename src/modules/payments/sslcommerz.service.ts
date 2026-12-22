@@ -109,6 +109,7 @@ export async function initiateSslSession(input: InitiateSslSessionInput): Promis
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: form,
+      signal: typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(30_000) : undefined,
     });
   } catch {
     throw new HttpError(502, "Payment gateway is unavailable right now.");
@@ -154,7 +155,10 @@ export async function validateWithGateway(
 
   let response: Response;
   try {
-    response = await fetchImpl(url.toString(), { method: "GET" });
+    response = await fetchImpl(url.toString(), {
+      method: "GET",
+      signal: typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(30_000) : undefined,
+    });
   } catch {
     throw new HttpError(502, "Payment validation is unavailable right now.");
   }
