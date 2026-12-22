@@ -33,8 +33,11 @@ export async function startServer(options: StartServerOptions = {}): Promise<Ser
       resolve(server);
     });
 
-    // Explicit, generous timeouts (do not terminate normal AI/upload/payment flows).
+    // Explicit, generous Node/socket timeouts (do not terminate normal AI/upload/payment flows).
     // requestTimeout is the full request lifetime; keep it above AI upstream timeout (30s).
+    // Limitation: Node-level timeouts may terminate the socket without a JSON 504 response.
+    // We intentionally do NOT send a custom response timer that races ahead of handlers,
+    // because that can return 504 while mutations (e.g. order/payment initiation) still commit.
     server.requestTimeout = 120_000;
     server.headersTimeout = 125_000;
     server.keepAliveTimeout = 70_000;

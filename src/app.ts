@@ -3,7 +3,6 @@ import express from "express";
 
 import { errorHandler, notFoundHandler } from "./common/middleware/error-handler.js";
 import { maintenanceMode } from "./common/middleware/maintenance.js";
-import { createRequestTimeout } from "./common/middleware/request-timeout.js";
 import { env } from "./config/env.js";
 import { authHandler } from "./modules/auth/auth.routes.js";
 import { adminRouter } from "./modules/admin/admin.routes.js";
@@ -31,10 +30,6 @@ app.use(
 // Maintenance guard: returns 503 MAINTENANCE_MODE for non-health, non-auth API
 // requests unless the caller is a DB-verified admin. Mounted before route handlers.
 app.use("/api", maintenanceMode);
-
-// Scoped request timeout: returns 504 if a normal API handler stalls.
-// Exempts health, auth callbacks/uploads, AI, and payment callbacks.
-app.use("/api", createRequestTimeout({ timeoutMs: 30_000 }));
 
 // Better Auth reads the raw request body itself, so its handler must be
 // mounted before express.json() (official Express integration).

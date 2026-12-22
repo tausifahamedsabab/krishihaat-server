@@ -7,7 +7,7 @@ import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { HttpError } from "../src/common/http-error.js";
 import { errorHandler } from "../src/common/middleware/error-handler.js";
 import { createMaintenanceMode } from "../src/common/middleware/maintenance.js";
-import { createRequestTimeout } from "../src/common/middleware/request-timeout.js";
+import { app as realApp } from "../src/app.js";
 import { createVerifyToken } from "../src/common/middleware/auth.js";
 import { initiatePaymentForOrder, processGatewayCallback } from "../src/modules/payments/payment.service.js";
 import { type SslCommerzConfig } from "../src/modules/payments/sslcommerz.service.js";
@@ -302,24 +302,32 @@ test("SSLCommerz validation timeout returns safe 502 and leaves payment unvalida
   }
 });
 
-test("request timeout middleware returns 504 JSON and does not double-respond", async () => {
+test("unsafe global request-timeout middleware is not mounted on the app", () => {
+  const stack = ((realApp as unknown as { _router?: { stack?: Array<{ name?: string; handle?: { name?: string } }> } })._router?.stack ?? []);
+  const names = stack.map((layer) => layer.name || layer.handle?.name || "");
+  assert.equal(names.includes("requestTimeout"), false);
+});
+
+test("slow order/payment-style handlers are not cut off by a retired response timer", async () => {
   const app = express();
-  app.get("/slow", createRequestTimeout({ timeoutMs: 30, exempt: () => false }), async (_req, res) => {
+  app.post("/order", async (_req, res) => {
     await new Promise((resolve) => setTimeout(resolve, 80));
-    if (!res.headersSent) res.json({ ok: true });
+    res.status(201).json({ success: true, kind: "order" });
   });
-  app.get("/fast", createRequestTimeout({ timeoutMs: 1000, exempt: () => false }), (_req, res) => {
-    res.json({ ok: true });
+  app.post("/payment-init", async (_req, res) => {
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    res.status(201).json({ success: true, kind: "payment" });
   });
 
   await withServer(app, async (baseUrl) => {
-    const slow = await fetch(`${baseUrl}/slow`);
-    const slowBody = await slow.json() as { success: boolean; code?: string; message: string };
-    assert.equal(slow.status, 504);
-    assert.equal(slowBody.code, "REQUEST_TIMEOUT");
-    assert.equal(slowBody.success, false);
+    const order = await fetch(`${baseUrl}/order`, { method: "POST" });
+    const orderBody = await order.json() as { success: boolean; kind: string };
+    assert.equal(order.status, 201);
+    assert.deepEqual(orderBody, { success: true, kind: "order" });
 
-    const fast = await fetch(`${baseUrl}/fast`);
-    assert.equal(fast.status, 200);
+    const payment = await fetch(`${baseUrl}/payment-init`, { method: "POST" });
+    const paymentBody = await payment.json() as { success: boolean; kind: string };
+    assert.equal(payment.status, 201);
+    assert.deepEqual(paymentBody, { success: true, kind: "payment" });
   });
 });
