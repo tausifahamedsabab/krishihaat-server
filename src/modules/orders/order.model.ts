@@ -4,6 +4,10 @@ export const ORDER_STATUSES = ["pending_payment", "paid", "cancelled", "refund_p
 
 export type OrderStatus = (typeof ORDER_STATUSES)[number];
 
+export const ORDER_TYPES = ["normal", "preorder"] as const;
+
+export type OrderType = (typeof ORDER_TYPES)[number];
+
 export interface DeliverySnapshot {
   fullName: string;
   phone: string;
@@ -29,6 +33,7 @@ export interface OrderDocumentFields {
   deliveryCharge: number;
   totalAmount: number;
   status: OrderStatus;
+  orderType: OrderType;
   delivery: DeliverySnapshot;
 }
 
@@ -49,6 +54,10 @@ const orderSchema = new Schema<OrderDocumentFields>(
     deliveryCharge: { type: Number, required: true, min: 0 },
     totalAmount: { type: Number, required: true, min: 0 },
     status: { type: String, enum: ORDER_STATUSES, required: true, default: "pending_payment", index: true },
+    // Immutable snapshot decided by the server from the batch listingType
+    // at creation time. Legacy orders without this field are interpreted
+    // as "preorder" when serialized.
+    orderType: { type: String, enum: ORDER_TYPES, default: "preorder", immutable: true },
     delivery: { type: deliverySnapshotSchema, required: true },
   },
   { timestamps: true },

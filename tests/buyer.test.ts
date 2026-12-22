@@ -13,6 +13,7 @@ import {
   getBuyerOrderStats,
   listBuyerOrders,
   parseBuyerOrderInput,
+  serializeOrder,
   validateBatchForOrder,
   validateOrderQuantity,
 } from "../src/modules/orders/order.service.js";
@@ -143,6 +144,141 @@ test("createBuyerOrder creates a pending-payment order without touching batch st
     OrderModel.create = originalCreate;
     delete (BatchModel as unknown as { findByIdAndUpdate?: unknown }).findByIdAndUpdate;
   }
+});
+
+function stubOrderCreation(batchOverrides: Record<string, unknown>) {
+  const originalFindById = BatchModel.findById;
+  const originalCreate = OrderModel.create;
+  let captured: Record<string, unknown> | null = null;
+
+  (BatchModel as unknown as { findById: unknown }).findById = () => ({
+    lean: async () => fakeBatch(batchOverrides),
+  });
+  (OrderModel as unknown as { create: unknown }).create = async (doc: Record<string, unknown>) => {
+    captured = doc;
+    return {
+      toObject: () => ({
+        _id: new mongoose.Types.ObjectId(),
+        ...doc,
+        user: new mongoose.Types.ObjectId(USER_ID),
+        batch: new mongoose.Types.ObjectId(BATCH_ID),
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }),
+    };
+  };
+
+  return {
+    captured: () => captured,
+    restore() {
+      BatchModel.findById = originalFindById;
+      OrderModel.create = originalCreate;
+    },
+  };
+}
+
+test("createBuyerOrder marks a ready batch order as normal", async () => {
+  const flow = stubOrderCreation({ listingType: "ready", harvestDate: new Date() });
+  try {
+    const order = await createBuyerOrder(USER_ID, validInput);
+    assert.equal(order.orderType, "normal");
+    assert.equal(flow.captured()?.orderType, "normal");
+  } finally {
+    flow.restore();
+  }
+});
+
+test("createBuyerOrder marks an upcoming batch order as preorder", async () => {
+  const flow = stubOrderCreation({ listingType: "upcoming" });
+  try {
+    const order = await createBuyerOrder(USER_ID, validInput);
+    assert.equal(order.orderType, "preorder");
+    assert.equal(flow.captured()?.orderType, "preorder");
+  } finally {
+    flow.restore();
+  }
+});
+
+test("createBuyerOrder treats a legacy batch without listingType as a preorder", async () => {
+  const flow = stubOrderCreation({});
+  try {
+    const order = await createBuyerOrder(USER_ID, validInput);
+    assert.equal(order.orderType, "preorder");
+    assert.equal(flow.captured()?.orderType, "preorder");
+  } finally {
+    flow.restore();
+  }
+});
+
+test("client-supplied orderType is ignored and cannot override the batch classification", async () => {
+  // Upcoming batch + a client asking for a normal order.
+  let flow = stubOrderCreation({ listingType: "upcoming" });
+  try {
+    const input = parseBuyerOrderInput({ ...validInput, orderType: "normal" });
+    assert.equal("orderType" in input, false);
+    const order = await createBuyerOrder(USER_ID, input);
+    assert.equal(order.orderType, "preorder");
+  } finally {
+    flow.restore();
+  }
+
+  // Ready batch + a client asking for a preorder.
+  flow = stubOrderCreation({ listingType: "ready", harvestDate: new Date() });
+  try {
+    const input = parseBuyerOrderInput({ ...validInput, orderType: "preorder" });
+    const order = await createBuyerOrder(USER_ID, input);
+    assert.equal(order.orderType, "normal");
+  } finally {
+    flow.restore();
+  }
+});
+
+test("stored order type stays a snapshot when the batch listing type changes later", () => {
+  const order = {
+    _id: new mongoose.Types.ObjectId(),
+    user: new mongoose.Types.ObjectId(USER_ID),
+    batch: {
+      _id: new mongoose.Types.ObjectId(BATCH_ID),
+      title: "Rajshahi Himsagar Mango, Early Harvest",
+      cropName: "Himsagar Mango",
+      district: "Chapainawabganj",
+      harvestDate: new Date(),
+      farmName: "Barind Mango Growers",
+      status: "Open",
+      listingType: "upcoming", // batch reclassified after the order was placed
+    },
+    quantityKg: 10,
+    unitPricePerKg: 120,
+    deliveryCharge: 60,
+    totalAmount: 1260,
+    status: "pending_payment",
+    orderType: "normal", // snapshot taken while the batch was ready
+    delivery: { fullName: "Rahim Uddin", phone: "0123456789", district: "Dhaka", address: "House 1" },
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
+
+  const serialized = serializeOrder(order as unknown as Parameters<typeof serializeOrder>[0]);
+  assert.equal(serialized.orderType, "normal");
+});
+
+test("legacy orders without orderType serialize as preorder", () => {
+  const legacy = {
+    _id: new mongoose.Types.ObjectId(),
+    user: new mongoose.Types.ObjectId(USER_ID),
+    batch: new mongoose.Types.ObjectId(BATCH_ID),
+    quantityKg: 10,
+    unitPricePerKg: 120,
+    deliveryCharge: 60,
+    totalAmount: 1260,
+    status: "paid",
+    delivery: { fullName: "Rahim Uddin", phone: "0123456789", district: "Dhaka", address: "House 1" },
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
+
+  const serialized = serializeOrder(legacy as unknown as Parameters<typeof serializeOrder>[0]);
+  assert.equal(serialized.orderType, "preorder");
 });
 
 test("createBuyerOrder rejects an unknown batch id format with 404", async () => {

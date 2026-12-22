@@ -2,7 +2,7 @@ import mongoose, { Types } from "mongoose";
 
 import { HttpError } from "../../common/http-error.js";
 import { BatchModel, type BatchDocumentFields } from "../batches/batch.model.js";
-import { ORDER_STATUSES, OrderModel, type OrderStatus } from "./order.model.js";
+import { ORDER_STATUSES, OrderModel, type OrderStatus, type OrderType } from "./order.model.js";
 
 export interface BuyerOrderInput {
   batchId: string;
@@ -55,6 +55,7 @@ interface OrderLean {
   deliveryCharge: number;
   totalAmount: number;
   status: OrderStatus;
+  orderType?: OrderType;
   delivery: {
     fullName: string;
     phone: string;
@@ -169,6 +170,8 @@ export function serializeOrder(order: OrderLean) {
     deliveryCharge: order.deliveryCharge,
     totalAmount: order.totalAmount,
     status: order.status,
+    // Legacy orders without a stored type are preorders.
+    orderType: order.orderType ?? "preorder",
     delivery: order.delivery,
     createdAt: order.createdAt,
     updatedAt: order.updatedAt,
@@ -190,6 +193,10 @@ export async function createBuyerOrder(userId: string, input: BuyerOrderInput) {
   validateOrderQuantity(validBatch, input.quantityKg);
 
   const amounts = calculateOrderAmounts(validBatch, input.quantityKg);
+  // Order type is a server-side snapshot of the persisted batch
+  // classification: ready batches sell normally, upcoming (or legacy
+  // batches without listingType) are preorders. Clients never decide this.
+  const orderType: OrderType = validBatch.listingType === "ready" ? "normal" : "preorder";
   const created = await OrderModel.create({
     user: userId,
     batch: validBatch._id,
@@ -198,6 +205,7 @@ export async function createBuyerOrder(userId: string, input: BuyerOrderInput) {
     deliveryCharge: amounts.deliveryCharge,
     totalAmount: amounts.totalAmount,
     status: "pending_payment",
+    orderType,
     delivery: input.delivery,
   });
 

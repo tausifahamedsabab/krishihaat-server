@@ -283,6 +283,60 @@ test("listBatchOrders only exposes buyers of the operator's own batch", async ()
   }
 });
 
+test("listBatchOrders exposes the stored order type and defaults legacy orders to preorder", async () => {
+  const originalFindOne = BatchModel.findOne;
+  const originalFind = OrderModel.find;
+  const originalCount = OrderModel.countDocuments;
+  const originalAggregate = OrderModel.aggregate;
+  const originalPaymentFind = PaymentModel.find;
+
+  (BatchModel as unknown as { findOne: unknown }).findOne = () => chain(fakeBatch());
+  (OrderModel as unknown as { countDocuments: unknown }).countDocuments = async () => 2;
+  (OrderModel as unknown as { find: unknown }).find = () =>
+    chain([
+      {
+        _id: new mongoose.Types.ObjectId("507f1f77bcf86cd799439055"),
+        user: new mongoose.Types.ObjectId("507f1f77bcf86cd799439066"),
+        quantityKg: 10,
+        unitPricePerKg: 120,
+        deliveryCharge: 60,
+        totalAmount: 1260,
+        status: "pending_payment",
+        orderType: "normal",
+        delivery: { fullName: "Buyer One", phone: "0123456789", district: "Dhaka", address: "House 1" },
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+      {
+        _id: new mongoose.Types.ObjectId("507f1f77bcf86cd799439056"),
+        user: new mongoose.Types.ObjectId("507f1f77bcf86cd799439066"),
+        quantityKg: 5,
+        unitPricePerKg: 120,
+        deliveryCharge: 60,
+        totalAmount: 660,
+        status: "paid",
+        // Legacy order: no orderType stored.
+        delivery: { fullName: "Buyer Two", phone: "0123456789", district: "Dhaka", address: "House 2" },
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    ]);
+  (OrderModel as unknown as { aggregate: unknown }).aggregate = async () => [];
+  (PaymentModel as unknown as { find: unknown }).find = () => chain([]);
+
+  try {
+    const result = await listBatchOrders(OPERATOR_ID, BATCH_ID, { page: 1, limit: 10 });
+    assert.equal(result.data[0]?.orderType, "normal");
+    assert.equal(result.data[1]?.orderType, "preorder");
+  } finally {
+    BatchModel.findOne = originalFindOne;
+    OrderModel.find = originalFind;
+    OrderModel.countDocuments = originalCount;
+    OrderModel.aggregate = originalAggregate;
+    PaymentModel.find = originalPaymentFind;
+  }
+});
+
 test("getOperatorStats aggregates batch and order counts", async () => {
   const originalAggregate = BatchModel.aggregate;
   const originalFind = BatchModel.find;
