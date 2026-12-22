@@ -19,7 +19,7 @@ Nothing is deployed automatically by this document; every step below is manual.
   in serverless. The MongoDB connection and Better Auth instance are created
   lazily once per warm instance and reused (idempotent initializers).
 - Node.js version: 20.x or 22.x (`engines` requires >= 20.19).
-- No background process runs. The preorder expiry sweep is a Vercel Cron job
+- No background process runs. The preorder expiry sweep is a Vercel Schedule
   (see below), not `setInterval`.
 
 ### Environment variables (names only — set values in the Vercel dashboard)
@@ -50,23 +50,38 @@ Conditionally required / optional:
 
 Never commit these values; the `.env.example` file lists names with empty values.
 
-## Vercel Cron
+## Vercel Schedules
 
-`vercel.json` declares:
+`vercel.json` declares a static [Vercel Schedule](https://vercel.com/docs/schedules/configuration):
 
 ```json
-{ "path": "/api/cron/preorder-expiry", "schedule": "* * * * *" }
+{
+  "schedules": {
+    "preorder-expiry": {
+      "schedule": "*/15 * * * *",
+      "path": "/api/cron/preorder-expiry",
+      "requestMethod": "GET"
+    }
+  }
+}
 ```
 
-- Vercel sends `Authorization: Bearer <CRON_SECRET>` automatically when the
+- The endpoint is `GET /api/cron/preorder-expiry` (`requestMethod` must be
+  `GET`; Vercel defaults to `POST` for path targets).
+- Vercel sends `Authorization: Bearer <CRON_SECRET>` for path targets when the
   `CRON_SECRET` environment variable exists. The endpoint returns `503` when no
   secret is configured and `401` for a missing/wrong token.
 - The sweep is database-driven and idempotent: it releases expired preorder
   allocations exactly once (compare-and-swap), returns the stock and reallocates
   it FIFO. Repeated, overlapping or post-restart runs are safe.
-- **Plan limit:** Vercel Hobby only allows daily cron jobs; per-minute runs need
-  Pro. A slower schedule only delays expiry processing (it catches up on the
-  next run) and never loses an allocation.
+- **Hobby plan:** schedules run at most once every 15 minutes and the jitter
+  window is always 15 minutes, so each run starts at some point within 15
+  minutes after its scheduled time. Runs can be late, overlap or be delivered
+  more than once; the sweep handles all of these, and an occurrence that is not
+  delivered at all is simply caught by the next run. Never shorten the interval
+  below 15 minutes on Hobby (Vercel rejects it).
+- Schedules target the current production deployment; no extra project setting
+  is needed beyond having `vercel.json` deployed and `CRON_SECRET` configured.
 
 ## Frontend Vercel project (client repository)
 

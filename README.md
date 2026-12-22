@@ -177,7 +177,7 @@ to rerun, and refused in production unless `ALLOW_PROD_SEED=true`.
 Client → Vercel (root directory `client/`). Server → Vercel as a separate
 serverless project (`api/index.js` + `vercel.json`, no `app.listen`) or any
 Node ≥20.19 host running `npm run build` + `npm start`. Background expiry runs
-through a Vercel Cron endpoint protected by `CRON_SECRET`, never
+through a Vercel Schedule endpoint protected by `CRON_SECRET`, never
 `setInterval`. See `DEPLOYMENT.md` for both Vercel projects, environment
 variable names, MongoDB Atlas, Google OAuth and SSLCommerz steps. Production
 cookies work best when the client and API share a registrable domain
