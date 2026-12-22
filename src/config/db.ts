@@ -56,6 +56,39 @@ mongoose.connection.on("error", (error: Error) => {
 });
 
 /**
+ * Disconnects Mongoose and the official MongoDB driver client (used by the
+ * Better Auth adapter). Safe to call when not connected.
+ */
+export async function disconnectDatabase(): Promise<void> {
+  const client = mongoClient;
+  mongoClient = null;
+  adapterDb = null;
+  connectionPromise = null;
+
+  const errors: unknown[] = [];
+
+  try {
+    if (mongoose.connection.readyState !== 0) {
+      await mongoose.disconnect();
+    }
+  } catch (error) {
+    errors.push(error);
+  }
+
+  try {
+    if (client) {
+      await client.close();
+    }
+  } catch (error) {
+    errors.push(error);
+  }
+
+  if (errors.length > 0) {
+    throw new Error("Failed to disconnect database cleanly");
+  }
+}
+
+/**
  * Connects Mongoose and the official MongoDB driver client (used by the
  * Better Auth adapter) to the same database exactly once.
  *

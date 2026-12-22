@@ -39,35 +39,75 @@ function parsePort(value: string | undefined): number {
   return port;
 }
 
-function parseClientUrl(value: string | undefined): string {
-  const clientUrl = value?.trim() ?? "";
-
-  if (clientUrl === "") {
-    return "http://localhost:3000";
-  }
-
-  let url: URL;
-  try {
-    url = new URL(clientUrl);
-  } catch {
-    throw new Error("Invalid CLIENT_URL. Expected a valid http(s) URL.");
-  }
-
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new Error("Invalid CLIENT_URL. Expected a valid http(s) URL.");
-  }
-
-  return clientUrl;
-}
-
 function parseOptionalString(value: string | undefined): string | undefined {
   const trimmed = value?.trim();
   return trimmed ? trimmed : undefined;
 }
 
-function parseBaseUrl(value: string | undefined): string | undefined {
-  const parsed = parseOptionalString(value);
-  return parsed ? parsed.replace(/\/+$/, "") : undefined;
+function isLocalHostname(hostname: string): boolean {
+  const normalized = hostname.toLowerCase();
+  return (
+    normalized === "localhost" ||
+    normalized === "127.0.0.1" ||
+    normalized === "::1" ||
+    normalized === "[::1]" ||
+    normalized === "0.0.0.0"
+  );
+}
+
+function parseHttpUrl(
+  name: string,
+  value: string | undefined,
+  options: { required: boolean; allowLocalhost: boolean; defaultValue?: string },
+): string | undefined {
+  const trimmed = value?.trim() ?? "";
+
+  if (trimmed === "") {
+    if (options.defaultValue !== undefined) return options.defaultValue;
+    if (options.required) {
+      throw new Error(`${name} is required in production.`);
+    }
+    return undefined;
+  }
+
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    throw new Error(`Invalid ${name}. Expected a valid http(s) URL.`);
+  }
+
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error(`Invalid ${name}. Expected a valid http(s) URL.`);
+  }
+
+  if (!options.allowLocalhost && isLocalHostname(url.hostname)) {
+    throw new Error(`${name} must not point to localhost in production.`);
+  }
+
+  return trimmed.replace(/\/+$/, "");
+}
+
+function parseClientUrl(value: string | undefined, nodeEnv: NodeEnvironment): string {
+  const isProduction = nodeEnv === "production";
+  const parsed = parseHttpUrl("CLIENT_URL", value, {
+    required: isProduction,
+    allowLocalhost: !isProduction,
+    defaultValue: isProduction ? undefined : "http://localhost:3000",
+  });
+  return parsed as string;
+}
+
+function parseBaseUrl(
+  name: string,
+  value: string | undefined,
+  options: { requiredInProduction: boolean; nodeEnv: NodeEnvironment },
+): string | undefined {
+  const isProduction = options.nodeEnv === "production";
+  return parseHttpUrl(name, value, {
+    required: isProduction && options.requiredInProduction,
+    allowLocalhost: !isProduction,
+  });
 }
 
 function parseBooleanEnv(value: string | undefined, defaultValue: boolean): boolean {
@@ -80,34 +120,75 @@ function parseBooleanEnv(value: string | undefined, defaultValue: boolean): bool
   throw new Error(`Invalid boolean environment value "${value}". Expected true/false/1/0.`);
 }
 
-export const env = {
-  nodeEnv: parseNodeEnvironment(process.env.NODE_ENV),
-  port: parsePort(process.env.PORT),
-  clientUrl: parseClientUrl(process.env.CLIENT_URL),
-  // Required to start the server. Enforced by connectDatabase() in
-  // src/config/db.ts so startup fails clearly instead of silently
-  // pretending the database is connected. Never log this value.
-  mongodbUri: parseOptionalString(process.env.MONGODB_URI),
-  // Better Auth (required before listening; enforced by initializeAuth()).
-  // Never log these values.
-  betterAuthSecret: parseOptionalString(process.env.BETTER_AUTH_SECRET),
-  betterAuthUrl: parseBaseUrl(process.env.BETTER_AUTH_URL),
-  // Google OAuth (optional: provider is only enabled when both are set).
-  googleClientId: parseOptionalString(process.env.GOOGLE_CLIENT_ID),
-  googleClientSecret: parseOptionalString(process.env.GOOGLE_CLIENT_SECRET),
-  // Image hosting (ImgBB) — server only. Uploads return 503 until set.
-  imgbbApiKey: parseOptionalString(process.env.IMGBB_API_KEY),
-  // SSLCommerz — server only; sandbox unless IS_LIVE is exactly "true".
-  sslCommerzStoreId: parseOptionalString(process.env.SSLCOMMERZ_STORE_ID),
-  sslCommerzStorePassword: parseOptionalString(process.env.SSLCOMMERZ_STORE_PASSWORD),
-  sslCommerzIsLive: process.env.SSLCOMMERZ_IS_LIVE === "true",
-  serverPublicUrl: parseBaseUrl(process.env.SERVER_PUBLIC_URL),
-  // Gemini — server only.
-  geminiApiKey: parseOptionalString(process.env.GEMINI_API_KEY),
-  geminiModel: parseOptionalString(process.env.GEMINI_MODEL) ?? "gemini-3.5-flash-lite",
-  // Maintenance mode: when true, public API routes return 503 MAINTENANCE_MODE.
-  // /api/health remains accessible; verified DB-backed admins may bypass.
-  maintenanceMode: parseBooleanEnv(process.env.MAINTENANCE_MODE, false),
-} as const;
+export interface EnvSource {
+  NODE_ENV?: string;
+  PORT?: string;
+  CLIENT_URL?: string;
+  MONGODB_URI?: string;
+  BETTER_AUTH_SECRET?: string;
+  BETTER_AUTH_URL?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  IMGBB_API_KEY?: string;
+  SSLCOMMERZ_STORE_ID?: string;
+  SSLCOMMERZ_STORE_PASSWORD?: string;
+  SSLCOMMERZ_IS_LIVE?: string;
+  SERVER_PUBLIC_URL?: string;
+  GEMINI_API_KEY?: string;
+  GEMINI_MODEL?: string;
+  MAINTENANCE_MODE?: string;
+}
+
+export function buildEnv(source: EnvSource) {
+  const nodeEnv = parseNodeEnvironment(source.NODE_ENV);
+  const isProductionEnv = nodeEnv === "production";
+
+  const mongodbUri = parseOptionalString(source.MONGODB_URI);
+  const betterAuthSecret = parseOptionalString(source.BETTER_AUTH_SECRET);
+
+  if (isProductionEnv && !mongodbUri) {
+    throw new Error("MONGODB_URI is required in production.");
+  }
+  if (isProductionEnv && !betterAuthSecret) {
+    throw new Error("BETTER_AUTH_SECRET is required in production.");
+  }
+
+  return {
+    nodeEnv,
+    port: parsePort(source.PORT),
+    clientUrl: parseClientUrl(source.CLIENT_URL, nodeEnv),
+    // Required to start the server. Enforced here in production and by
+    // connectDatabase()/initializeAuth() as a safety net. Never log this value.
+    mongodbUri,
+    // Better Auth (required before listening; enforced here in production and by
+    // initializeAuth() as a safety net). Never log these values.
+    betterAuthSecret,
+    betterAuthUrl: parseBaseUrl("BETTER_AUTH_URL", source.BETTER_AUTH_URL, {
+      requiredInProduction: true,
+      nodeEnv,
+    }),
+    // Google OAuth (optional: provider is only enabled when both are set).
+    googleClientId: parseOptionalString(source.GOOGLE_CLIENT_ID),
+    googleClientSecret: parseOptionalString(source.GOOGLE_CLIENT_SECRET),
+    // Image hosting (ImgBB) - server only. Uploads return 503 until set.
+    imgbbApiKey: parseOptionalString(source.IMGBB_API_KEY),
+    // SSLCommerz - server only; sandbox unless IS_LIVE is exactly "true".
+    sslCommerzStoreId: parseOptionalString(source.SSLCOMMERZ_STORE_ID),
+    sslCommerzStorePassword: parseOptionalString(source.SSLCOMMERZ_STORE_PASSWORD),
+    sslCommerzIsLive: source.SSLCOMMERZ_IS_LIVE === "true",
+    serverPublicUrl: parseBaseUrl("SERVER_PUBLIC_URL", source.SERVER_PUBLIC_URL, {
+      requiredInProduction: true,
+      nodeEnv,
+    }),
+    // Gemini - server only.
+    geminiApiKey: parseOptionalString(source.GEMINI_API_KEY),
+    geminiModel: parseOptionalString(source.GEMINI_MODEL) ?? "gemini-3.5-flash-lite",
+    // Maintenance mode: when true, public API routes return 503 MAINTENANCE_MODE.
+    // /api/health remains accessible; verified DB-backed admins may bypass.
+    maintenanceMode: parseBooleanEnv(source.MAINTENANCE_MODE, false),
+  } as const;
+}
+
+export const env = buildEnv(process.env as EnvSource);
 
 export const isProduction = env.nodeEnv === "production";
