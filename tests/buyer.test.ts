@@ -18,7 +18,7 @@ import {
   validateOrderQuantity,
 } from "../src/modules/orders/order.service.js";
 import { listBuyerPayments } from "../src/modules/payments/payment.service.js";
-import { startPreorderExpiryJob } from "../src/modules/orders/preorder-expiry.job.js";
+import { createPreorderExpiryCronHandler } from "../src/modules/orders/preorder-expiry.cron.js";
 import {
   processExpiredPreorderAllocations,
   processPreorderAllocations,
@@ -904,16 +904,92 @@ test("expiry sweep never touches paid or legacy orders", async () => {
   }
 });
 
-test("preorder expiry job runs immediately and stops cleanly", async () => {
-  let runs = 0;
-  const stop = startPreorderExpiryJob({
-    intervalMs: 60_000,
+function fakeCronRequest(authorization?: string) {
+  return {
+    get: (name: string) => (name.toLowerCase() === "authorization" ? authorization : undefined),
+  } as never;
+}
+
+function fakeCronResponse() {
+  const captured: { statusCode?: number; body?: unknown } = {};
+  const res = {
+    status(code: number) {
+      captured.statusCode = code;
+      return res;
+    },
+    json(body: unknown) {
+      captured.body = body;
+      return res;
+    },
+  } as never;
+  return { res, captured };
+}
+
+test("preorder expiry cron is rejected without the configured secret", async () => {
+  const calls: number[] = [];
+  const handler = createPreorderExpiryCronHandler({
+    secret: "test-cron-secret",
     process: async () => {
-      runs += 1;
+      calls.push(1);
       return { batches: 0, released: 0, allocated: [] };
     },
   });
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  stop();
-  assert.equal(runs, 1);
+
+  for (const authorization of [undefined, "Bearer wrong-secret", "test-cron-secret"]) {
+    const { res, captured } = fakeCronResponse();
+    await handler(fakeCronRequest(authorization), res, (error?: unknown) => {
+      if (error) throw error;
+    });
+    assert.equal(captured.statusCode, 401);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("preorder expiry cron is disabled when no secret is configured", async () => {
+  let called = false;
+  const handler = createPreorderExpiryCronHandler({
+    secret: "",
+    process: async () => {
+      called = true;
+      return { batches: 0, released: 0, allocated: [] };
+    },
+  });
+  const { res, captured } = fakeCronResponse();
+  await handler(fakeCronRequest("Bearer anything"), res, (error?: unknown) => {
+    if (error) throw error;
+  });
+  assert.equal(captured.statusCode, 503);
+  assert.equal(called, false);
+});
+
+test("authorized cron releases an expired allocation exactly once across repeated runs", async () => {
+  const now = new Date("2026-12-23T10:00:00Z");
+  const expired = allocatedOrder(QUEUE_ID_1, 40, 5);
+  expired.allocationExpiresAt = new Date(now.getTime() - 1000);
+  const world = stubPreorderWorld(0, [expired]);
+  const handler = createPreorderExpiryCronHandler({
+    secret: "test-cron-secret",
+    process: () => processExpiredPreorderAllocations(now),
+  });
+
+  try {
+    const first = fakeCronResponse();
+    await handler(fakeCronRequest("Bearer test-cron-secret"), first.res, (error?: unknown) => {
+      if (error) throw error;
+    });
+    assert.equal(first.captured.statusCode, 200);
+    assert.equal((first.captured.body as { data: { released: number } }).data.released, 1);
+    assert.equal(world.state.availableKg, 40);
+
+    // Repeated cron execution (or a restart) never releases the same allocation twice.
+    const second = fakeCronResponse();
+    await handler(fakeCronRequest("Bearer test-cron-secret"), second.res, (error?: unknown) => {
+      if (error) throw error;
+    });
+    assert.equal(second.captured.statusCode, 200);
+    assert.equal((second.captured.body as { data: { released: number } }).data.released, 0);
+    assert.equal(world.state.availableKg, 40);
+  } finally {
+    world.restore();
+  }
 });

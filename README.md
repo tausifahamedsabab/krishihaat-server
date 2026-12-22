@@ -174,12 +174,16 @@ to rerun, and refused in production unless `ALLOW_PROD_SEED=true`.
 
 ## Deployment
 
-Client → Vercel (root directory `client/`). Server → any Node ≥20.19 host
-running `npm run build` + `npm start` with the env table above set in the
-host's secret store. Production cookies work best when the client and API
-share a registrable domain (e.g. `app.` + `api.` subdomains, same-site);
-cross-site deployments need `SameSite=None; Secure` review. Nothing is
-deployed or switched to SSLCommerz live mode without explicit approval.
+Client → Vercel (root directory `client/`). Server → Vercel as a separate
+serverless project (`api/index.js` + `vercel.json`, no `app.listen`) or any
+Node ≥20.19 host running `npm run build` + `npm start`. Background expiry runs
+through a Vercel Cron endpoint protected by `CRON_SECRET`, never
+`setInterval`. See `DEPLOYMENT.md` for both Vercel projects, environment
+variable names, MongoDB Atlas, Google OAuth and SSLCommerz steps. Production
+cookies work best when the client and API share a registrable domain
+(e.g. `app.` + `api.` subdomains, same-site); cross-site deployments need
+`AUTH_COOKIE_SAME_SITE=none` (https) review. Nothing is deployed or switched
+to SSLCommerz live mode without explicit approval.
 
 ## Scripts
 

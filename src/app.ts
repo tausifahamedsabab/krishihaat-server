@@ -12,6 +12,7 @@ import { cropsRouter } from "./modules/crops/crop.routes.js";
 import { healthRouter } from "./modules/health/health.routes.js";
 import { notificationsRouter } from "./modules/notifications/notification.routes.js";
 import { ordersRouter } from "./modules/orders/order.routes.js";
+import { createPreorderExpiryCronHandler } from "./modules/orders/preorder-expiry.cron.js";
 import { paymentsRouter } from "./modules/payments/payment.routes.js";
 import { uploadsRouter } from "./modules/uploads/upload.routes.js";
 import { usersRouter } from "./modules/users/user.routes.js";
@@ -41,6 +42,8 @@ app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: false, limit: "1mb" }));
 
 app.use("/api/health", healthRouter);
+// Vercel Cron: protected by CRON_SECRET (Bearer), never public.
+app.get("/api/cron/preorder-expiry", createPreorderExpiryCronHandler());
 app.use("/api/users", usersRouter);
 app.use("/api/orders", ordersRouter);
 app.use("/api/payments", paymentsRouter);

@@ -127,6 +127,8 @@ export interface EnvSource {
   MONGODB_URI?: string;
   BETTER_AUTH_SECRET?: string;
   BETTER_AUTH_URL?: string;
+  AUTH_COOKIE_SAME_SITE?: string;
+  CRON_SECRET?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
   IMGBB_API_KEY?: string;
@@ -137,6 +139,23 @@ export interface EnvSource {
   GEMINI_API_KEY?: string;
   GEMINI_MODEL?: string;
   MAINTENANCE_MODE?: string;
+}
+
+const COOKIE_SAME_SITE_VALUES = ["lax", "none", "strict"] as const;
+
+type CookieSameSite = (typeof COOKIE_SAME_SITE_VALUES)[number];
+
+function parseCookieSameSite(value: string | undefined): CookieSameSite {
+  const normalized = value?.trim().toLowerCase();
+  if (!normalized) {
+    return "lax";
+  }
+  if (!(COOKIE_SAME_SITE_VALUES as readonly string[]).includes(normalized)) {
+    throw new Error(
+      `Invalid AUTH_COOKIE_SAME_SITE "${value}". Expected one of: ${COOKIE_SAME_SITE_VALUES.join(", ")}.`,
+    );
+  }
+  return normalized as CookieSameSite;
 }
 
 export function buildEnv(source: EnvSource) {
@@ -153,6 +172,15 @@ export function buildEnv(source: EnvSource) {
     throw new Error("BETTER_AUTH_SECRET is required in production.");
   }
 
+  const betterAuthUrl = parseBaseUrl("BETTER_AUTH_URL", source.BETTER_AUTH_URL, {
+    requiredInProduction: true,
+    nodeEnv,
+  });
+  const authCookieSameSite = parseCookieSameSite(source.AUTH_COOKIE_SAME_SITE);
+  if (authCookieSameSite === "none" && betterAuthUrl && !betterAuthUrl.startsWith("https://")) {
+    throw new Error("AUTH_COOKIE_SAME_SITE=none requires an https BETTER_AUTH_URL.");
+  }
+
   return {
     nodeEnv,
     port: parsePort(source.PORT),
@@ -163,10 +191,13 @@ export function buildEnv(source: EnvSource) {
     // Better Auth (required before listening; enforced here in production and by
     // initializeAuth() as a safety net). Never log these values.
     betterAuthSecret,
-    betterAuthUrl: parseBaseUrl("BETTER_AUTH_URL", source.BETTER_AUTH_URL, {
-      requiredInProduction: true,
-      nodeEnv,
-    }),
+    betterAuthUrl,
+    // Cross-site deployments (separate frontend/API domains) need
+    // SameSite=None; same-site deployments keep the safer default "lax".
+    authCookieSameSite,
+    // Shared secret for the Vercel Cron expiry endpoint. Optional: without it
+    // the cron endpoint refuses to run (503) and never processes anything.
+    cronSecret: parseOptionalString(source.CRON_SECRET),
     // Google OAuth (optional: provider is only enabled when both are set).
     googleClientId: parseOptionalString(source.GOOGLE_CLIENT_ID),
     googleClientSecret: parseOptionalString(source.GOOGLE_CLIENT_SECRET),

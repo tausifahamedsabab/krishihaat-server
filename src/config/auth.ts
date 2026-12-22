@@ -55,6 +55,12 @@ export interface CreateAuthOptions {
   clientUrl: string;
   db: Db;
   client: MongoClient;
+  /**
+   * Session cookie SameSite policy. "none" (with https) is required when the
+   * frontend and API are on different sites; the default "lax" is safer for
+   * same-site deployments.
+   */
+  cookieSameSite?: "lax" | "none" | "strict";
   googleClientId?: string;
   googleClientSecret?: string;
 }
@@ -81,6 +87,11 @@ export function createAuth(options: CreateAuthOptions) {
       cookieCache: {
         enabled: false,
       },
+    },
+    advanced: {
+      // "lax" by default; "none" lets cross-site frontends send the session
+      // cookie (requires https, enforced by env validation).
+      defaultCookieAttributes: { sameSite: options.cookieSameSite ?? "lax" },
     },
     rateLimit: {
       enabled: true,
@@ -154,6 +165,7 @@ export function initializeAuth(): AuthInstance {
     clientUrl: env.clientUrl,
     db: getAdapterDb(),
     client: getMongoClient(),
+    cookieSameSite: env.authCookieSameSite,
     googleClientId: env.googleClientId,
     googleClientSecret: env.googleClientSecret,
   });
