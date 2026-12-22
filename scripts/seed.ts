@@ -69,18 +69,22 @@ async function main(): Promise<void> {
   const cropIdByName = new Map<string, string>();
   for (const crop of SEED_CROPS) {
     const nameLower = normalizeCropName(crop.name);
-    const existing = await CropModel.findOne({ nameLower }).lean();
-    const saved =
-      existing ??
-      (await CropModel.create({
-        name: crop.name,
-        nameLower,
-        category: crop.category,
-        description: crop.description,
-        imageUrl: crop.imageUrl,
-        isActive: true,
-      }));
-    cropIdByName.set(crop.name, String(saved._id));
+    // Idempotent reconciliation of the demo crop master: refresh presentation
+    // fields only. Never changes the crop's _id/name or deletes anything.
+    const saved = await CropModel.findOneAndUpdate(
+      { nameLower },
+      {
+        $set: {
+          category: crop.category,
+          description: crop.description,
+          imageUrl: crop.imageUrl,
+          isActive: true,
+        },
+        $setOnInsert: { name: crop.name, nameLower },
+      },
+      { upsert: true, returnDocument: "after" },
+    ).lean();
+    cropIdByName.set(crop.name, String(saved?._id));
   }
   console.log(`Crops ready: ${cropIdByName.size}`);
 
@@ -95,16 +99,24 @@ async function main(): Promise<void> {
   const batchSpecByTitle = new Map(SEED_BATCHES.map((spec) => [spec.title, spec] as const));
 
   for (const spec of SEED_BATCHES) {
-    const existing = await BatchModel.findOne({ title: spec.title }).lean();
-    if (existing) {
-      batchIdByTitle.set(spec.title, String(existing._id));
-      continue;
-    }
-
     const cropId = cropIdByName.get(spec.cropName);
     const operatorId = userIdByEmail.get(spec.operatorEmail);
     if (!cropId || !operatorId) {
       throw new Error(`Missing crop/operator seed dependency for batch "${spec.title}"`);
+    }
+    const farmName =
+      SEED_USERS.find((user) => user.email === spec.operatorEmail)?.farmName ?? "Seed Farm";
+
+    const existing = await BatchModel.findOne({ title: spec.title }).lean();
+    if (existing) {
+      // Demo batch reconciliation: fix supplier identity and image only.
+      // Quantities, status, dates and any orders are deliberately untouched.
+      await BatchModel.updateOne(
+        { _id: existing._id },
+        { $set: { operator: operatorId, farmName, farmVerified: true, imageUrl: spec.imageUrl } },
+      );
+      batchIdByTitle.set(spec.title, String(existing._id));
+      continue;
     }
 
     const created = await BatchModel.create({

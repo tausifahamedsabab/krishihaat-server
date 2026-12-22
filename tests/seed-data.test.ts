@@ -49,3 +49,63 @@ test("seed tranIds are unique", () => {
   const tranIds = SEED_PAID_ORDERS.map((order) => order.tranId);
   assert.equal(new Set(tranIds).size, tranIds.length);
 });
+
+test("every seeded batch belongs to an existing verified demo operator", () => {
+  const operatorByEmail = new Map(
+    SEED_USERS.filter((user) => user.role === "operator").map((user) => [user.email, user]),
+  );
+
+  for (const batch of SEED_BATCHES) {
+    const operator = operatorByEmail.get(batch.operatorEmail);
+    assert.ok(operator, `${batch.title}: operator ${batch.operatorEmail} is not a seeded operator`);
+    assert.equal(operator?.role, "operator");
+    assert.equal(operator?.isVerified, true, `${batch.title}: operator must be verified`);
+  }
+});
+
+test("all demo accounts are fictional @krishihaat.demo identities", () => {
+  for (const user of SEED_USERS) {
+    assert.match(user.email, /@krishihaat\.demo$/);
+  }
+});
+
+test("seed users and crops are unique (safe idempotent reseeding)", () => {
+  const emails = SEED_USERS.map((user) => user.email);
+  assert.equal(new Set(emails).size, emails.length);
+
+  const cropNames = SEED_CROPS.map((crop) => crop.name.trim().toLowerCase());
+  assert.equal(new Set(cropNames).size, cropNames.length);
+
+  const batchTitles = SEED_BATCHES.map((batch) => batch.title);
+  assert.equal(new Set(batchTitles).size, batchTitles.length, "batch titles key the idempotent seed");
+});
+
+test("each crop maps to its own appropriate image (never the potato photo for non-potato crops)", () => {
+  const expectedImageByCrop: Record<string, string> = {
+    "Organic Potato": "/images/design/munshiganj-potatoes.webp",
+    Radish: "/images/design/radish-illustration.webp",
+    Cabbage: "/images/design/cabbage-illustration.webp",
+    Cauliflower: "/images/design/cauliflower-illustration.webp",
+    Carrot: "/images/design/carrot-illustration.webp",
+  };
+
+  for (const [cropName, expectedImage] of Object.entries(expectedImageByCrop)) {
+    const matchingBatches = SEED_BATCHES.filter((batch) => batch.cropName === cropName);
+    assert.ok(matchingBatches.length > 0, `${cropName} has no seeded batch`);
+    for (const batch of matchingBatches) {
+      assert.equal(batch.imageUrl, expectedImage, `${batch.title} must use ${expectedImage}`);
+    }
+  }
+
+  const potatoImage = expectedImageByCrop["Organic Potato"];
+  for (const batch of SEED_BATCHES) {
+    if (batch.cropName !== "Organic Potato" && batch.imageUrl) {
+      assert.notEqual(batch.imageUrl, potatoImage, `${batch.title} must not reuse the potato image`);
+    }
+  }
+
+  const uniqueImages = new Set(
+    Object.values(expectedImageByCrop).map((image) => image),
+  );
+  assert.equal(uniqueImages.size, Object.keys(expectedImageByCrop).length);
+});
