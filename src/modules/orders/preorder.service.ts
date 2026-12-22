@@ -137,8 +137,8 @@ async function allocateQueuedPreorders(batchId: string, now: Date): Promise<stri
 /**
  * Releases expired allocations and then allocates available stock to the
  * FIFO preorder queue of one batch. Safe to rerun at any time (idempotent
- * for an unchanged queue); intended to be called after stock arrivals and,
- * later, from a scheduled job for 24h expiry processing.
+ * for an unchanged queue); called after stock arrivals and by the scheduled
+ * expiry sweep.
  */
 export async function processPreorderAllocations(
   batchId: string,
@@ -148,4 +148,38 @@ export async function processPreorderAllocations(
   const released = await releaseExpiredAllocations(batchId, now);
   const allocated = await allocateQueuedPreorders(batchId, now);
   return { released, allocated };
+}
+
+export interface PreorderExpirySweepSummary {
+  /** Batches that had at least one overdue allocation processed. */
+  batches: number;
+  released: number;
+  allocated: string[];
+}
+
+/**
+ * Sweeps every batch with an overdue allocation: releases the expired ones
+ * and reallocates their stock to the FIFO queue. The database is the source
+ * of truth, so rerunning after a restart or a missed tick simply finds the
+ * remaining overdue allocations; compare-and-swap claims keep concurrent
+ * sweeps (multiple instances) from releasing one allocation twice.
+ */
+export async function processExpiredPreorderAllocations(
+  now: Date = new Date(),
+): Promise<PreorderExpirySweepSummary> {
+  const batchIds = (await OrderModel.distinct("batch", {
+    orderType: "preorder",
+    preorderState: "allocated",
+    status: "pending_payment",
+    allocationExpiresAt: { $lte: now },
+  })) as unknown as mongoose.Types.ObjectId[];
+
+  const summary: PreorderExpirySweepSummary = { batches: 0, released: 0, allocated: [] };
+  for (const batchId of batchIds) {
+    const batchSummary = await processPreorderAllocations(String(batchId), now);
+    summary.batches += 1;
+    summary.released += batchSummary.released;
+    summary.allocated.push(...batchSummary.allocated);
+  }
+  return summary;
 }

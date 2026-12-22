@@ -150,7 +150,17 @@ a single-document atomic compare-and-swap. Allocation reserves stock first
 and then claims the order, returning the reservation if the claim is lost;
 release claims the order first and then returns the stock. A crash between
 the two writes can only leave stock reserved (conservative), never
-oversold, negative or double-allocated. Expiry processing currently runs
-when allocation is triggered (stock arrival, expired payment attempt);
-a scheduled job for the 24h window is a follow-up milestone. Increasing
-`totalKg` through the legacy batch edit does not run the allocation pass.
+oversold, negative or double-allocated.
+
+Expiry processing runs in-process every 60 seconds
+(`startPreorderExpiryJob`, started with the API in `server.ts`) and also
+whenever an allocation is triggered (stock arrival, expired payment
+attempt). The interval is only a trigger: all state lives in MongoDB, so a
+restart or a missed tick re-sweeps every overdue allocation on the next
+run, and the compare-and-swap claims make concurrent sweeps from multiple
+server instances release each allocation exactly once. Sweep errors are
+logged by error name only and never stop the server. Increasing `totalKg`
+through the legacy batch edit runs the same allocation pass (never on
+unchanged or decreased quantities), and quantity edits are guarded by a
+compare-and-swap on the previously read `totalKg`/`availableKg` so
+concurrent sales or reservations are never overwritten.

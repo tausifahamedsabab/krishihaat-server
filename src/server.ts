@@ -5,6 +5,7 @@ import { app } from "./app.js";
 import { initializeAuth } from "./config/auth.js";
 import { connectDatabase, disconnectDatabase, type MongoClientFactory } from "./config/db.js";
 import { env } from "./config/env.js";
+import { startPreorderExpiryJob } from "./modules/orders/preorder-expiry.job.js";
 
 export interface StartServerOptions {
   mongodbUri?: string;
@@ -156,6 +157,8 @@ export async function startServer(options: StartServerOptions = {}): Promise<Ser
         `KrishiHaat API listening on http://localhost:${port} (${env.nodeEnv})`,
       );
       registerGracefulShutdown(server);
+      // DB-driven preorder expiry sweep; safe across restarts and instances.
+      startPreorderExpiryJob();
       resolve(server);
     });
 

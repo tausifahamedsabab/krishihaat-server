@@ -18,7 +18,11 @@ import {
   validateOrderQuantity,
 } from "../src/modules/orders/order.service.js";
 import { listBuyerPayments } from "../src/modules/payments/payment.service.js";
-import { processPreorderAllocations } from "../src/modules/orders/preorder.service.js";
+import { startPreorderExpiryJob } from "../src/modules/orders/preorder-expiry.job.js";
+import {
+  processExpiredPreorderAllocations,
+  processPreorderAllocations,
+} from "../src/modules/orders/preorder.service.js";
 import { UserModel } from "../src/modules/users/user.model.js";
 import { updateOwnProfile } from "../src/modules/users/user.service.js";
 
@@ -600,8 +604,24 @@ function stubPreorderWorld(initialStock: number, orders: FakeQueueOrder[]) {
   const originals = {
     orderFindOne: OrderModel.findOne,
     orderFindOneAndUpdate: OrderModel.findOneAndUpdate,
+    orderDistinct: OrderModel.distinct,
     batchFindOneAndUpdate: BatchModel.findOneAndUpdate,
     batchUpdateOne: BatchModel.updateOne,
+  };
+
+  (OrderModel as unknown as { distinct: unknown }).distinct = async (
+    _field: unknown,
+    filter: { status?: string; preorderState?: string; allocationExpiresAt?: { $lte: Date } },
+  ) => {
+    const hasOverdue = state.orders.some(
+      (order) =>
+        order.status === filter.status &&
+        order.preorderState === filter.preorderState &&
+        order.allocationExpiresAt &&
+        filter.allocationExpiresAt &&
+        order.allocationExpiresAt.getTime() <= filter.allocationExpiresAt.$lte.getTime(),
+    );
+    return hasOverdue ? [new mongoose.Types.ObjectId(BATCH_ID)] : [];
   };
 
   (OrderModel as unknown as { findOne: unknown }).findOne = (
@@ -670,6 +690,7 @@ function stubPreorderWorld(initialStock: number, orders: FakeQueueOrder[]) {
     restore() {
       OrderModel.findOne = originals.orderFindOne;
       OrderModel.findOneAndUpdate = originals.orderFindOneAndUpdate;
+      OrderModel.distinct = originals.orderDistinct;
       BatchModel.findOneAndUpdate = originals.batchFindOneAndUpdate;
       BatchModel.updateOne = originals.batchUpdateOne;
     },
@@ -697,6 +718,12 @@ test("preorder allocation serves the FIFO queue with full quantities only", asyn
     assert.equal(world.state.orders[2].preorderState, "queued");
     assert.ok(world.state.orders[0].allocationExpiresAt instanceof Date);
     assert.ok(world.state.orders[0].allocatedAt instanceof Date);
+
+    // Rerunning the pass (e.g. stock edit and stock arrival together) never
+    // re-allocates the same stock.
+    const repeat = await processPreorderAllocations(BATCH_ID);
+    assert.deepEqual(repeat.allocated, []);
+    assert.equal(world.state.availableKg, 10);
   } finally {
     world.restore();
   }
@@ -774,4 +801,119 @@ test("legacy and ineligible orders are never allocated", async () => {
   } finally {
     world.restore();
   }
+});
+
+test("expiry sweep releases exactly at the deadline and after it", async () => {
+  const now = new Date("2026-12-23T10:00:00Z");
+  for (const expiresAt of [new Date(now), new Date(now.getTime() - 60000)]) {
+    const allocated = allocatedOrder(QUEUE_ID_1, 40, 5);
+    allocated.allocationExpiresAt = expiresAt;
+    const world = stubPreorderWorld(0, [allocated]);
+    try {
+      const summary = await processExpiredPreorderAllocations(now);
+      assert.equal(summary.released, 1);
+      assert.equal(world.state.availableKg, 40);
+      assert.equal(world.state.orders[0].preorderState, "expired");
+    } finally {
+      world.restore();
+    }
+  }
+});
+
+test("expiry sweep leaves allocations inside their window untouched", async () => {
+  const now = new Date("2026-12-23T10:00:00Z");
+  const allocated = allocatedOrder(QUEUE_ID_1, 40, 5);
+  allocated.allocationExpiresAt = new Date(now.getTime() + 1000);
+  const world = stubPreorderWorld(0, [allocated]);
+  try {
+    const summary = await processExpiredPreorderAllocations(now);
+    assert.equal(summary.batches, 0);
+    assert.equal(summary.released, 0);
+    assert.equal(world.state.availableKg, 0);
+  } finally {
+    world.restore();
+  }
+});
+
+test("repeated expiry sweeps (restart safety) release stock exactly once", async () => {
+  const now = new Date("2026-12-23T10:00:00Z");
+  const allocated = allocatedOrder(QUEUE_ID_1, 40, 5);
+  allocated.allocationExpiresAt = new Date(now.getTime() - 1000);
+  const world = stubPreorderWorld(0, [allocated]);
+  try {
+    const first = await processExpiredPreorderAllocations(now);
+    assert.equal(first.released, 1);
+    assert.equal(world.state.availableKg, 40);
+
+    // Simulated restart / next tick: nothing left to release, stock unchanged.
+    const second = await processExpiredPreorderAllocations(now);
+    assert.equal(second.batches, 0);
+    assert.equal(second.released, 0);
+    assert.equal(world.state.availableKg, 40);
+  } finally {
+    world.restore();
+  }
+});
+
+test("multiple expired allocations are released once each and reallocated FIFO", async () => {
+  const now = new Date("2026-12-23T10:00:00Z");
+  const first = allocatedOrder(QUEUE_ID_1, 30, 5);
+  first.allocationExpiresAt = new Date(now.getTime() - 5000);
+  const second = allocatedOrder(QUEUE_ID_2, 20, 4);
+  second.allocationExpiresAt = new Date(now.getTime() - 4000);
+  const world = stubPreorderWorld(0, [first, second, queuedOrder(QUEUE_ID_3, 10, 1)]);
+  try {
+    const summary = await processExpiredPreorderAllocations(now);
+    assert.equal(summary.released, 2);
+    assert.deepEqual(summary.allocated, [QUEUE_ID_3]);
+    // 30 + 20 released, 10 re-allocated to the next FIFO preorder.
+    assert.equal(world.state.availableKg, 40);
+    assert.equal(world.state.orders[0].preorderState, "expired");
+    assert.equal(world.state.orders[1].preorderState, "expired");
+    assert.equal(world.state.orders[2].preorderState, "allocated");
+  } finally {
+    world.restore();
+  }
+});
+
+test("expiry sweep never touches paid or legacy orders", async () => {
+  const now = new Date("2026-12-23T10:00:00Z");
+  const paid = {
+    ...allocatedOrder(QUEUE_ID_1, 30, 5),
+    status: "paid",
+    preorderState: "fulfilled",
+    allocationExpiresAt: null,
+  };
+  const legacy = {
+    _id: new mongoose.Types.ObjectId(QUEUE_ID_2),
+    quantityKg: 20,
+    createdAt: new Date(),
+    status: "pending_payment",
+  };
+  const expired = allocatedOrder(QUEUE_ID_3, 10, 3);
+  expired.allocationExpiresAt = new Date(now.getTime() - 1000);
+  const world = stubPreorderWorld(0, [paid, legacy, expired]);
+  try {
+    const summary = await processExpiredPreorderAllocations(now);
+    assert.equal(summary.released, 1);
+    assert.equal(world.state.availableKg, 10);
+    assert.equal(world.state.orders[0].status, "paid");
+    assert.equal(world.state.orders[1].preorderState, undefined);
+  } finally {
+    world.restore();
+  }
+});
+
+test("preorder expiry job runs immediately and stops cleanly", async () => {
+  let runs = 0;
+  const stop = startPreorderExpiryJob({
+    intervalMs: 60_000,
+    process: async () => {
+      runs += 1;
+      return { batches: 0, released: 0, allocated: [] };
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  stop();
+  assert.equal(runs, 1);
 });

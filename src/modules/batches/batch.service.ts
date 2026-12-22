@@ -377,8 +377,17 @@ export async function updateOwnBatch(
     throw new HttpError(400, "No editable fields were provided.");
   }
 
+  // A quantity edit rewrites availableKg from the values read above, so it
+  // is only applied when those values are still current - a concurrent sale
+  // or reservation can never be overwritten.
+  const filter: Record<string, unknown> = { _id: batchId, operator: operatorId, status: "Open" };
+  if (updates.totalKg !== undefined) {
+    filter.totalKg = batch.totalKg;
+    filter.availableKg = batch.availableKg;
+  }
+
   const updated = (await BatchModel.findOneAndUpdate(
-    { _id: batchId, operator: operatorId, status: "Open" },
+    filter,
     { $set: updates },
     { returnDocument: "after" },
   )
@@ -387,6 +396,15 @@ export async function updateOwnBatch(
 
   if (!updated) {
     throw new HttpError(409, "This batch can no longer be edited.");
+  }
+
+  // Increasing totalKg raises available stock: serve queued preorders with
+  // the same allocation pass as stock arrivals. Decreases or unchanged
+  // quantities never allocate.
+  const stockIncreased =
+    updates.availableKg !== undefined && (updates.availableKg as number) > batch.availableKg;
+  if (stockIncreased) {
+    await processPreorderAllocations(batchId);
   }
 
   return serializeBatch(updated);

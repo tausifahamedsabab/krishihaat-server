@@ -612,3 +612,78 @@ test("addBatchStock is restricted to the batch owner and validates quantity/stat
     BatchModel.findById = originalFindById;
   }
 });
+
+function stubOperatorStockEdit(stock: { totalKg: number; availableKg: number }, next: { totalKg: number; availableKg: number }) {
+  const originals = {
+    findOne: BatchModel.findOne,
+    findOneAndUpdate: BatchModel.findOneAndUpdate,
+    orderFindOne: OrderModel.findOne,
+  };
+  let allocationQueries = 0;
+  let capturedFilter: Record<string, unknown> | null = null;
+
+  (BatchModel as unknown as { findOne: unknown }).findOne = () => chain(fakeBatch(stock));
+  (BatchModel as unknown as { findOneAndUpdate: unknown }).findOneAndUpdate = (
+    filter: Record<string, unknown>,
+  ) => {
+    capturedFilter = filter;
+    return { populate: () => chain(fakeBatch(next)) };
+  };
+  (OrderModel as unknown as { findOne: unknown }).findOne = () => {
+    allocationQueries += 1;
+    return chain(null);
+  };
+
+  return {
+    getAllocationQueries: () => allocationQueries,
+    getFilter: () => capturedFilter,
+    restore() {
+      BatchModel.findOne = originals.findOne;
+      BatchModel.findOneAndUpdate = originals.findOneAndUpdate;
+      OrderModel.findOne = originals.orderFindOne;
+    },
+  };
+}
+
+test("increasing totalKg triggers preorder allocation after the update", async () => {
+  const world = stubOperatorStockEdit(
+    { totalKg: 1000, availableKg: 800 },
+    { totalKg: 1050, availableKg: 850 },
+  );
+  try {
+    const updated = await updateOwnBatch(OPERATOR_ID, BATCH_ID, { totalKg: 1050 });
+    assert.equal(updated.totalKg, 1050);
+    assert.ok(world.getAllocationQueries() >= 1);
+  } finally {
+    world.restore();
+  }
+});
+
+test("totalKg edits that do not increase available stock skip allocation", async () => {
+  for (const body of [{ totalKg: 1000 }, { totalKg: 900 }, { title: "New title" }]) {
+    const world = stubOperatorStockEdit(
+      { totalKg: 1000, availableKg: 800 },
+      { totalKg: 1000, availableKg: 800 },
+    );
+    try {
+      await updateOwnBatch(OPERATOR_ID, BATCH_ID, body);
+      assert.equal(world.getAllocationQueries(), 0);
+    } finally {
+      world.restore();
+    }
+  }
+});
+
+test("quantity edits are guarded against concurrent stock changes", async () => {
+  const world = stubOperatorStockEdit(
+    { totalKg: 1000, availableKg: 800 },
+    { totalKg: 1050, availableKg: 850 },
+  );
+  try {
+    await updateOwnBatch(OPERATOR_ID, BATCH_ID, { totalKg: 1050 });
+    assert.equal(world.getFilter()?.totalKg, 1000);
+    assert.equal(world.getFilter()?.availableKg, 800);
+  } finally {
+    world.restore();
+  }
+});
