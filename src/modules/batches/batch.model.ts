@@ -4,6 +4,10 @@ export const BATCH_STATUSES = ["Open", "Dispatched", "Delivered", "Cancelled"] a
 
 export type BatchStatus = (typeof BATCH_STATUSES)[number];
 
+export const BATCH_LISTING_TYPES = ["ready", "upcoming"] as const;
+
+export type BatchListingType = (typeof BATCH_LISTING_TYPES)[number];
+
 export interface BatchDocumentFields {
   title: string;
   crop: mongoose.Types.ObjectId;
@@ -20,6 +24,7 @@ export interface BatchDocumentFields {
   totalKg: number;
   availableKg: number;
   status: BatchStatus;
+  listingType: BatchListingType;
   imageUrl?: string | null;
   description?: string | null;
 }
@@ -43,6 +48,9 @@ const batchSchema = new Schema<BatchDocumentFields>(
     // updates in the batch/order services (never by client input).
     availableKg: { type: Number, required: true, min: 0 },
     status: { type: String, enum: BATCH_STATUSES, required: true, default: "Open", index: true },
+    // Legacy batches without this field are treated as "upcoming"
+    // (the schema default also covers newly created documents).
+    listingType: { type: String, enum: BATCH_LISTING_TYPES, default: "upcoming" },
     imageUrl: { type: String, default: undefined },
     description: { type: String, default: undefined },
   },

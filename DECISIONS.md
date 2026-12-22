@@ -108,3 +108,13 @@ a dispatched batch through the same transition service). Transitions are
 compare-and-swap updates on the current status; editing is Open-only and
 `totalKg` may not drop below sold quantity. Crops referenced by batches
 cannot be deleted — only deactivated.
+
+## Batch listing availability
+
+`listingType` is `ready` (harvested/prepared: harvest date today or in the
+past) or `upcoming` (future harvest, preorderable: harvest date strictly in
+the future). Date checks use UTC calendar days, never browser-local time.
+Documents created before the field existed are interpreted as `upcoming`
+at serialization time; they are not rewritten in the database. Operators may
+reclassify an Open batch in either direction through the normal edit flow,
+subject to the same date rules.

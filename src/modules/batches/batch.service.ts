@@ -5,7 +5,14 @@ import { CropModel } from "../crops/crop.model.js";
 import { escapeRegExp } from "../crops/crop.service.js";
 import { OrderModel } from "../orders/order.model.js";
 import { PaymentModel } from "../payments/payment.model.js";
-import { BATCH_STATUSES, BatchModel, type BatchDocumentFields, type BatchStatus } from "./batch.model.js";
+import {
+  BATCH_LISTING_TYPES,
+  BATCH_STATUSES,
+  BatchModel,
+  type BatchDocumentFields,
+  type BatchListingType,
+  type BatchStatus,
+} from "./batch.model.js";
 
 export { escapeRegExp };
 
@@ -46,6 +53,8 @@ export function serializeBatch(batch: BatchLean) {
     availableKg: batch.availableKg,
     soldKg: Math.max(0, batch.totalKg - batch.availableKg),
     status: batch.status,
+    // Legacy batches without listingType are interpreted as "upcoming".
+    listingType: batch.listingType ?? "upcoming",
     farmName: batch.farmName,
     farmVerified: batch.farmVerified,
     imageUrl: batch.imageUrl ?? null,
@@ -98,16 +107,46 @@ function parseWholeKg(body: Record<string, unknown>, field: string): number {
   return value;
 }
 
-function parseHarvestDate(value: unknown): Date {
+function startOfTodayUtc(): number {
+  return Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate());
+}
+
+function parseHarvestDateValue(value: unknown): Date {
   const date = value instanceof Date ? value : new Date(String(value));
   if (Number.isNaN(date.getTime())) {
     throw new HttpError(400, "Harvest date must be a valid date.");
   }
-  const startOfToday = Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate());
+  return date;
+}
+
+function assertHarvestDateMatchesListing(date: Date, listingType: BatchListingType): void {
+  const startOfToday = startOfTodayUtc();
   const harvestDay = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
-  if (harvestDay < startOfToday) {
-    throw new HttpError(400, "Harvest date cannot be in the past.");
+  if (listingType === "ready") {
+    // "ready" batches may be harvested today or already in the past,
+    // so a harvest date in the future is rejected.
+    if (harvestDay > startOfToday) {
+      throw new HttpError(400, "Ready batches may use today's or a past harvest date.");
+    }
+  } else if (harvestDay <= startOfToday) {
+    // "upcoming" batches must be strictly in the future.
+    throw new HttpError(400, "Upcoming batches require a harvest date strictly in the future.");
   }
+}
+
+export function parseBatchListingType(value: unknown): BatchListingType {
+  if (value === undefined) {
+    throw new HttpError(400, 'Field "listingType" is required.');
+  }
+  if (typeof value !== "string" || !(BATCH_LISTING_TYPES as readonly string[]).includes(value)) {
+    throw new HttpError(400, `Field "listingType" must be one of: ${BATCH_LISTING_TYPES.join(", ")}.`);
+  }
+  return value as BatchListingType;
+}
+
+function parseHarvestDate(value: unknown, listingType: BatchListingType): Date {
+  const date = parseHarvestDateValue(value);
+  assertHarvestDateMatchesListing(date, listingType);
   return date;
 }
 
@@ -130,6 +169,7 @@ export interface CreateBatchInput {
   minOrderKg: number;
   deliveryCharge: number;
   imageUrl?: string;
+  listingType: BatchListingType;
 }
 
 export function parseCreateBatchInput(body: Record<string, unknown>): CreateBatchInput {
@@ -143,17 +183,20 @@ export function parseCreateBatchInput(body: Record<string, unknown>): CreateBatc
     throw new HttpError(400, "Delivery charge must be zero or greater.");
   }
 
+  const listingType = parseBatchListingType(body.listingType);
+
   const input: CreateBatchInput = {
     cropId,
     title: requiredString(body, "title", 160),
     description: optionalString(body, "description", 2000),
     district: requiredString(body, "district", 80),
-    harvestDate: parseHarvestDate(body.harvestDate),
+    harvestDate: parseHarvestDate(body.harvestDate, listingType),
     totalKg: parseWholeKg(body, "totalKg"),
     pricePerKg: parsePositiveNumber(body, "pricePerKg"),
     minOrderKg: parseWholeKg(body, "minOrderKg"),
     deliveryCharge,
     imageUrl: validateImageUrl(optionalString(body, "imageUrl", 500)),
+    listingType,
   };
 
   if (input.minOrderKg > input.totalKg) {
@@ -197,6 +240,7 @@ export async function createBatchForOperator(
     totalKg: input.totalKg,
     availableKg: input.totalKg,
     status: "Open",
+    listingType: input.listingType,
     imageUrl: input.imageUrl,
     description: input.description,
   });
@@ -267,11 +311,24 @@ export async function updateOwnBatch(
     throw new HttpError(409, "Only open batches can be edited.");
   }
 
+  // Resolve the effective listing type: an update may change it. When the
+  // classification actually changes and harvestDate is not being updated,
+  // the batch's current harvest date must satisfy the new listing type.
+  let listingType = batch.listingType ?? "upcoming";
+  if (body.listingType !== undefined) {
+    const nextListingType = parseBatchListingType(body.listingType);
+    if (body.harvestDate === undefined && (batch.listingType ?? "upcoming") !== nextListingType) {
+      assertHarvestDateMatchesListing(batch.harvestDate, nextListingType);
+    }
+    listingType = nextListingType;
+  }
+
   const updates: Record<string, unknown> = {};
   if (body.title !== undefined) updates.title = requiredString(body, "title", 160);
   if (body.description !== undefined) updates.description = optionalString(body, "description", 2000) ?? null;
   if (body.district !== undefined) updates.district = requiredString(body, "district", 80);
-  if (body.harvestDate !== undefined) updates.harvestDate = parseHarvestDate(body.harvestDate);
+  if (body.harvestDate !== undefined) updates.harvestDate = parseHarvestDate(body.harvestDate, listingType);
+  if (body.listingType !== undefined) updates.listingType = listingType;
   if (body.pricePerKg !== undefined) updates.pricePerKg = parsePositiveNumber(body, "pricePerKg");
   if (body.deliveryCharge !== undefined) {
     const value = body.deliveryCharge;
