@@ -152,8 +152,8 @@ release claims the order first and then returns the stock. A crash between
 the two writes can only leave stock reserved (conservative), never
 oversold, negative or double-allocated.
 
-Expiry processing runs through a Vercel Schedule (cron expression
-`*/15 * * * *` on the Hobby plan) hitting
+Expiry processing runs through a daily Vercel Cron
+(`0 2 * * *`, the Hobby plan limit) hitting
 `GET /api/cron/preorder-expiry`, protected by `CRON_SECRET` (the endpoint
 returns 503 without a configured secret and 401 without the Bearer token),
 and also whenever an allocation is triggered (stock arrival, expired

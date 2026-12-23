@@ -71,38 +71,32 @@ Conditionally required / optional:
 
 Never commit these values; the `.env.example` file lists names with empty values.
 
-## Vercel Schedules
+## Vercel Cron
 
-`vercel.json` declares a static [Vercel Schedule](https://vercel.com/docs/schedules/configuration):
+`vercel.json` declares a daily [Vercel Cron](https://vercel.com/docs/cron-jobs):
 
 ```json
 {
-  "schedules": {
-    "preorder-expiry": {
-      "schedule": "*/15 * * * *",
-      "path": "/api/cron/preorder-expiry",
-      "requestMethod": "GET"
-    }
-  }
+  "crons": [
+    { "path": "/api/cron/preorder-expiry", "schedule": "0 2 * * *" }
+  ]
 }
 ```
 
-- The endpoint is `GET /api/cron/preorder-expiry` (`requestMethod` must be
-  `GET`; Vercel defaults to `POST` for path targets).
+- The endpoint is `GET /api/cron/preorder-expiry`.
 - Vercel sends `Authorization: Bearer <CRON_SECRET>` for path targets when the
   `CRON_SECRET` environment variable exists. The endpoint returns `503` when no
   secret is configured and `401` for a missing/wrong token.
 - The sweep is database-driven and idempotent: it releases expired preorder
   allocations exactly once (compare-and-swap), returns the stock and reallocates
   it FIFO. Repeated, overlapping or post-restart runs are safe.
-- **Hobby plan:** schedules run at most once every 15 minutes and the jitter
-  window is always 15 minutes, so each run starts at some point within 15
-  minutes after its scheduled time. Runs can be late, overlap or be delivered
-  more than once; the sweep handles all of these, and an occurrence that is not
-  delivered at all is simply caught by the next run. Never shorten the interval
-  below 15 minutes on Hobby (Vercel rejects it).
-- Schedules target the current production deployment; no extra project setting
-  is needed beyond having `vercel.json` deployed and `CRON_SECRET` configured.
+- **Hobby plan:** cron jobs run at most once per day, so the schedule is daily.
+  Runs can be late or delivered more than once; the sweep handles both, and a
+  missed run is caught by the next one. The expiry job is an extra feature: it
+  only touches stock-out preorder allocations, never normal PDF orders, so no
+  PDF flow depends on it.
+- Crons target the current production deployment; no extra project setting is
+  needed beyond having `vercel.json` deployed and `CRON_SECRET` configured.
 
 ## Frontend Vercel project (client repository)
 
