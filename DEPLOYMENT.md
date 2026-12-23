@@ -15,6 +15,21 @@ Nothing is deployed automatically by this document; every step below is manual.
   repository root**. `vercel.json` supplies the build command (`npm run build`),
   the function configuration and the rewrite that sends every path to the
   Express app.
+- **Framework Preset must be "Other"**, not "Express". `vercel.json` sets
+  `"framework": null` (the documented way to select Other) to override the
+  project setting. The Express preset auto-detects `src/app.ts` and requires it
+  to default-export a function or server; this project instead exposes the app
+  as a named export (`export const app`) and adapts it in `api/index.js`
+  (`export default async function handler`). With the Express preset, requests
+  fail with: `Invalid export found in module "/var/task/src/app.js". The
+  default export must be a function or server.` If the dashboard still shows
+  the Express preset, change it to Other as well.
+- The catch-all rewrite (`/(.*)` → `/api`) only selects the `api/index.js`
+  function; Vercel does not change the path the function observes
+  (`req.url`) for plain rewrites (only an explicit `request.path` transform
+  would), so Express keeps matching the original `/api/...` paths, including
+  `/api/health`, `/api/auth/*`, payment callbacks and
+  `/api/cron/preorder-expiry`.
 - The Express app is exported from `api/index.js`; there is **no `app.listen`**
   in serverless. The MongoDB connection and Better Auth instance are created
   lazily once per warm instance and reused (idempotent initializers).
