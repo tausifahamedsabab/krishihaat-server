@@ -5,12 +5,10 @@ import { verifyAdmin, verifyOperator, verifyOperatorOrAdmin } from "../../common
 import {
   addStockArrival,
   createBatch,
-  getAdminBatch,
   getBatchOrders,
   getMine,
   getPublicBatch,
   getStats,
-  listAdmin,
   listMine,
   listPublic,
   removeBatch,
@@ -43,8 +41,6 @@ batchesRouter.delete("/:id", verifyToken, verifyOperator, removeBatch);
 batchesRouter.get("/:id/orders", verifyToken, verifyOperator, getBatchOrders);
 
 // Admin oversight (registered before the public /:id detail)
-batchesRouter.get("/admin/list", verifyToken, verifyAdmin, listAdmin);
-batchesRouter.get("/admin/:id", verifyToken, verifyAdmin, getAdminBatch);
 batchesRouter.patch("/admin/:id/status", verifyToken, verifyAdmin, updateAdminBatchStatus);
 
 // Public detail (registered last so /mine and /stats win)
