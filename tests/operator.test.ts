@@ -256,7 +256,7 @@ test("listBatchOrders only exposes buyers of the operator's own batch", async ()
         unitPricePerKg: 120,
         deliveryCharge: 60,
         totalAmount: 1260,
-        status: "pending_payment",
+        status: "pending",
         delivery: { fullName: "Buyer One", phone: "0123456789", district: "Dhaka", address: "House 1" },
         createdAt: new Date(),
         updatedAt: new Date(),
@@ -319,7 +319,7 @@ test("listBatchOrders exposes stored order type and preorder allocation state", 
         unitPricePerKg: 120,
         deliveryCharge: 60,
         totalAmount: 660,
-        status: "pending_payment",
+        status: "pending",
         orderType: "preorder",
         preorderState: "queued",
         delivery: { fullName: "Buyer Two", phone: "0123456789", district: "Dhaka", address: "House 2" },
@@ -333,7 +333,7 @@ test("listBatchOrders exposes stored order type and preorder allocation state", 
         unitPricePerKg: 120,
         deliveryCharge: 60,
         totalAmount: 660,
-        status: "pending_payment",
+        status: "pending",
         orderType: "preorder",
         preorderState: "allocated",
         allocatedAt,
@@ -418,8 +418,8 @@ test("dispatching and delivering a batch moves its confirmed orders along", asyn
 
   try {
     await transitionBatchStatus(BATCH_ID, "dispatched", OPERATOR_ID);
-    assert.equal(String(updates[0].filter.batch), BATCH_ID);
-    assert.equal(updates[0].filter.status, "paid");
+    assert.equal(String(updates[0].filter.batchId), BATCH_ID);
+    assert.equal(updates[0].filter.status, "confirmed");
     assert.deepEqual(updates[0].update, { $set: { status: "dispatched" } });
 
     (BatchModel as unknown as { findOne: unknown }).findOne = () => ({

@@ -29,10 +29,11 @@ const ADMIN_CANDIDATE_LIMIT = 50;
 
 interface OrderLean {
   _id: Types.ObjectId;
-  batch: Types.ObjectId;
+  batchId: Types.ObjectId;
   quantityKg: number;
   totalAmount: number;
   status: OrderStatus;
+  paymentStatus?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -131,7 +132,7 @@ async function deriveBuyerEvents(user: AuthenticatedUser): Promise<RawNotificati
   const leanOrders = orders as unknown as OrderLean[];
   const leanPayments = payments as unknown as PaymentLean[];
 
-  const batchIds = [...new Map(leanOrders.map((order) => [String(order.batch), order.batch])).values()];
+  const batchIds = [...new Map(leanOrders.map((order) => [String(order.batchId), order.batchId])).values()];
   const batches =
     batchIds.length > 0
       ? ((await BatchModel.find({ _id: { $in: batchIds } })
@@ -147,7 +148,7 @@ async function deriveBuyerEvents(user: AuthenticatedUser): Promise<RawNotificati
   const events: RawNotificationEvent[] = [];
 
   for (const order of leanOrders) {
-    const title = batchTitle(batchMap, order.batch);
+    const title = batchTitle(batchMap, order.batchId);
     events.push({
       id: `order_created:${order._id}`,
       type: "order_created",
@@ -170,7 +171,7 @@ async function deriveBuyerEvents(user: AuthenticatedUser): Promise<RawNotificati
       });
     }
 
-    if (order.status === "refund_pending" && !refundPendingOrderIds.has(String(order._id))) {
+    if (order.paymentStatus === "refund_pending" && !refundPendingOrderIds.has(String(order._id))) {
       events.push({
         id: `order_refund_pending:${order._id}`,
         type: "order_refund_pending",
@@ -182,7 +183,7 @@ async function deriveBuyerEvents(user: AuthenticatedUser): Promise<RawNotificati
       });
     }
 
-    const batch = batchMap.get(String(order.batch));
+    const batch = batchMap.get(String(order.batchId));
     if (batch && batch.status !== "open" && batch.updatedAt.getTime() >= order.createdAt.getTime()) {
       events.push({
         id: `order_batch_status:${order._id}:${batch.status}`,
@@ -258,7 +259,7 @@ async function deriveOperatorEvents(user: AuthenticatedUser): Promise<RawNotific
 
   const batchMap = new Map(ownBatches.map((batch) => [String(batch._id), batch]));
 
-  const leanOrders = (await OrderModel.find({ batch: { $in: ownBatches.map((batch) => batch._id) } })
+  const leanOrders = (await OrderModel.find({ batchId: { $in: ownBatches.map((batch) => batch._id) } })
     .sort({ createdAt: -1 })
     .limit(CANDIDATE_LIMIT)
     .lean()) as unknown as OrderLean[];
@@ -275,7 +276,7 @@ async function deriveOperatorEvents(user: AuthenticatedUser): Promise<RawNotific
   const events: RawNotificationEvent[] = [];
 
   for (const order of leanOrders) {
-    const title = batchTitle(batchMap, order.batch);
+    const title = batchTitle(batchMap, order.batchId);
     events.push({
       id: `order_created:${order._id}`,
       type: "order_created",
@@ -283,7 +284,7 @@ async function deriveOperatorEvents(user: AuthenticatedUser): Promise<RawNotific
       title: "New pre-order received",
       message: `${order.quantityKg} kg pre-order received for ${title}.`,
       createdAt: order.createdAt,
-      actionUrl: `/dashboard/operator/batches/${order.batch}/orders`,
+      actionUrl: `/dashboard/operator/batches/${order.batchId}/orders`,
     });
   }
 
@@ -297,7 +298,7 @@ async function deriveOperatorEvents(user: AuthenticatedUser): Promise<RawNotific
         title: "Payment validated",
         message: `${payment.currency} ${payment.amount} validated for a pre-order on your batch.`,
         createdAt: payment.validatedAt ?? payment.updatedAt,
-        actionUrl: order ? `/dashboard/operator/batches/${order.batch}/orders` : "/dashboard/operator/batches",
+        actionUrl: order ? `/dashboard/operator/batches/${order.batchId}/orders` : "/dashboard/operator/batches",
       });
     } else if (payment.status === "refund_pending") {
       events.push({
@@ -307,7 +308,7 @@ async function deriveOperatorEvents(user: AuthenticatedUser): Promise<RawNotific
         title: "Refund pending",
         message: `${payment.currency} ${payment.amount} for your batch order is awaiting refund processing.`,
         createdAt: payment.updatedAt,
-        actionUrl: order ? `/dashboard/operator/batches/${order.batch}/orders` : "/dashboard/operator/batches",
+        actionUrl: order ? `/dashboard/operator/batches/${order.batchId}/orders` : "/dashboard/operator/batches",
       });
     } else if (payment.status === "failed") {
       events.push({
@@ -317,7 +318,7 @@ async function deriveOperatorEvents(user: AuthenticatedUser): Promise<RawNotific
         title: "Payment failed",
         message: `${payment.currency} ${payment.amount} payment attempt failed for a pre-order on your batch.`,
         createdAt: payment.updatedAt,
-        actionUrl: order ? `/dashboard/operator/batches/${order.batch}/orders` : "/dashboard/operator/batches",
+        actionUrl: order ? `/dashboard/operator/batches/${order.batchId}/orders` : "/dashboard/operator/batches",
       });
     }
   }

@@ -3,10 +3,12 @@ import mongoose, { Types } from "mongoose";
 import { HttpError } from "../../common/http-error.js";
 import { env } from "../../config/env.js";
 import { BatchModel, type BatchDocumentFields } from "../batches/batch.model.js";
+import { UserModel } from "../users/user.model.js";
 import {
   ORDER_STATUSES,
   OrderModel,
   PAID_ORDER_STATUSES,
+  type OrderPaymentStatus,
   type OrderStatus,
   type OrderType,
   type PreorderState,
@@ -31,7 +33,7 @@ export interface BatchForOrder {
 }
 
 export interface OrderAmounts {
-  unitPricePerKg: number;
+  pricePerKg: number;
   deliveryCharge: number;
   subtotal: number;
   totalAmount: number;
@@ -57,22 +59,29 @@ interface PopulatedBatchLean {
 interface OrderLean {
   _id: Types.ObjectId;
   user: Types.ObjectId;
-  batch: Types.ObjectId | PopulatedBatchLean;
+  batchId: Types.ObjectId | PopulatedBatchLean;
+  batchTitle?: string;
+  cropName?: string;
+  image?: string | null;
+  harvestDate?: Date;
+  operatorEmail?: string;
+  farmName?: string;
+  buyerName?: string;
+  buyerEmail?: string;
+  buyerPhone?: string;
+  deliveryAddress?: string;
+  deliveryDistrict?: string;
   quantityKg: number;
-  unitPricePerKg: number;
+  pricePerKg?: number;
   deliveryCharge: number;
   totalAmount: number;
-  status: OrderStatus;
+  status?: OrderStatus;
+  paymentStatus?: OrderPaymentStatus;
+  tranId?: string | null;
   orderType?: OrderType;
   preorderState?: PreorderState;
   allocatedAt?: Date | null;
   allocationExpiresAt?: Date | null;
-  delivery: {
-    fullName: string;
-    phone: string;
-    district: string;
-    address: string;
-  };
   createdAt: Date;
   updatedAt: Date;
 }
@@ -84,7 +93,7 @@ function roundMoney(value: number): number {
 export function calculateOrderAmounts(batch: BatchForOrder, quantityKg: number): OrderAmounts {
   const subtotal = roundMoney(batch.pricePerKg * quantityKg);
   return {
-    unitPricePerKg: batch.pricePerKg,
+    pricePerKg: batch.pricePerKg,
     deliveryCharge: batch.deliveryCharge,
     subtotal,
     totalAmount: roundMoney(subtotal + batch.deliveryCharge),
@@ -130,7 +139,7 @@ function startOfUtcDay(date: Date): number {
 }
 
 /**
- * PDF business rule: a buyer can order only from a batch that is "Open" and
+ * PDF business rule: a buyer can order only from a batch that is "open" and
  * whose harvest date has not passed (the harvest day itself is still valid).
  * Dispatched, Delivered and Cancelled batches cannot be ordered. The legacy
  * `listingType` classification never decides this.
@@ -169,8 +178,8 @@ export function validateOrderQuantity(batch: BatchForOrder, quantityKg: number):
 }
 
 /**
- * A stock-out batch queues a preorder, so only the quantity shape and the
- * batch minimum apply - there is no stock to compare against yet.
+ * A stock-out batch queues a preorder (extra feature), so only the quantity
+ * shape and the batch minimum apply - there is no stock to compare yet.
  */
 export function validatePreorderQuantity(batch: BatchForOrder, quantityKg: number): void {
   assertWholePositiveQuantity(quantityKg);
@@ -178,7 +187,7 @@ export function validatePreorderQuantity(batch: BatchForOrder, quantityKg: numbe
 }
 
 export function serializeOrder(order: OrderLean) {
-  const batchValue = order.batch as unknown as PopulatedBatchLean | Types.ObjectId;
+  const batchValue = order.batchId as unknown as PopulatedBatchLean | Types.ObjectId;
   const populatedBatch =
     batchValue && typeof batchValue === "object" && "_id" in batchValue
       ? (batchValue as PopulatedBatchLean)
@@ -187,6 +196,20 @@ export function serializeOrder(order: OrderLean) {
   return {
     id: String(order._id),
     userId: String(order.user),
+    batchId: String(populatedBatch?._id ?? batchValue),
+    // PDF snapshot fields (stored on the order at creation time).
+    batchTitle: order.batchTitle ?? populatedBatch?.title ?? "Harvest batch",
+    cropName: order.cropName ?? populatedBatch?.cropName ?? "",
+    image: order.image ?? populatedBatch?.image ?? null,
+    harvestDate: order.harvestDate ?? populatedBatch?.harvestDate ?? null,
+    operatorEmail: order.operatorEmail ?? null,
+    farmName: order.farmName ?? populatedBatch?.farmName ?? "",
+    buyerName: order.buyerName ?? "",
+    buyerEmail: order.buyerEmail ?? "",
+    buyerPhone: order.buyerPhone ?? "",
+    deliveryAddress: order.deliveryAddress ?? "",
+    deliveryDistrict: order.deliveryDistrict ?? "",
+    // Nested batch summary kept for existing UI consumers.
     batch: populatedBatch
       ? {
           id: String(populatedBatch._id),
@@ -200,26 +223,27 @@ export function serializeOrder(order: OrderLean) {
         }
       : { id: String(batchValue) },
     quantityKg: order.quantityKg,
-    unitPricePerKg: order.unitPricePerKg,
+    pricePerKg: order.pricePerKg ?? 0,
     deliveryCharge: order.deliveryCharge,
     totalAmount: order.totalAmount,
-    status: order.status,
+    status: order.status ?? "pending",
+    paymentStatus: order.paymentStatus ?? "unpaid",
+    tranId: order.tranId ?? null,
     // Legacy orders without a stored type are preorders.
     orderType: order.orderType ?? "preorder",
     // Queue lifecycle fields are null for normal and legacy orders.
     preorderState: order.preorderState ?? null,
     allocatedAt: order.allocatedAt ?? null,
     allocationExpiresAt: order.allocationExpiresAt ?? null,
-    delivery: order.delivery,
     createdAt: order.createdAt,
     updatedAt: order.updatedAt,
   };
 }
 
 /**
- * Creates a pending-payment order. Batch stock is intentionally NOT
+ * Creates a pending/unpaid order. Batch stock is intentionally NOT
  * decremented or reserved here; stock is only decremented after a
- * successful server-to-server payment validation (payment milestone).
+ * successful server-to-server payment validation (PDF Challenge 4).
  */
 export interface CreateOrderOptions {
   /**
@@ -259,20 +283,41 @@ export async function createBuyerOrder(
     validateOrderQuantity(validBatch, input.quantityKg);
   }
 
+  const buyer = (await UserModel.findById(userId).select("name email").lean()) as {
+    name?: string;
+    email?: string;
+  } | null;
+  if (!buyer) {
+    throw new HttpError(404, "User not found.");
+  }
+
   const amounts = calculateOrderAmounts(validBatch, input.quantityKg);
   const orderType: OrderType = isPreorder ? "preorder" : "normal";
   const created = await OrderModel.create({
-    user: userId,
-    batch: validBatch._id,
+    // PDF fields: buyer identity always comes from the authenticated user.
+    batchId: validBatch._id,
+    batchTitle: validBatch.title,
+    cropName: validBatch.cropName,
+    image: validBatch.image,
+    harvestDate: validBatch.harvestDate,
+    operatorEmail: validBatch.operatorEmail,
+    farmName: validBatch.farmName,
+    buyerName: buyer.name ?? input.delivery.fullName,
+    buyerEmail: buyer.email ?? "",
+    buyerPhone: input.delivery.phone,
+    deliveryAddress: input.delivery.address,
+    deliveryDistrict: input.delivery.district,
     quantityKg: input.quantityKg,
-    unitPricePerKg: amounts.unitPricePerKg,
+    pricePerKg: amounts.pricePerKg,
     deliveryCharge: amounts.deliveryCharge,
     totalAmount: amounts.totalAmount,
-    status: "pending_payment",
+    status: "pending",
+    paymentStatus: "unpaid",
+    // Extras.
+    user: userId,
     orderType,
     // Queued preorders wait for stock allocation before payment opens.
     ...(isPreorder ? { preorderState: "queued" } : {}),
-    delivery: input.delivery,
   });
 
   return serializeOrder(created.toObject() as OrderLean);
@@ -312,7 +357,7 @@ export async function listBuyerOrders(
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(options.limit)
-      .populate("batch", "title cropName district harvestDate image farmName status")
+      .populate("batchId", "title cropName district harvestDate image farmName status")
       .lean(),
   ]);
 
@@ -333,7 +378,7 @@ export async function getBuyerOrderById(userId: string, orderId: string) {
   }
 
   const order = (await OrderModel.findOne({ _id: orderId, user: userId })
-    .populate("batch", "title cropName district harvestDate image farmName status")
+    .populate("batchId", "title cropName district harvestDate image farmName status")
     .lean()) as OrderLean | null;
 
   return order ? serializeOrder(order) : null;
@@ -358,14 +403,15 @@ export async function getBuyerOrderStats(userId: string) {
       $group: {
         _id: null,
         totalOrders: { $sum: 1 },
+        // PDF: Active Orders = confirmed + dispatched.
         activeOrders: {
-          $sum: { $cond: [{ $in: ["$status", ["pending_payment", "paid", "dispatched"]] }, 1, 0] },
+          $sum: { $cond: [{ $in: ["$status", ["confirmed", "dispatched"]] }, 1, 0] },
         },
-        pendingOrders: { $sum: { $cond: [{ $eq: ["$status", "pending_payment"] }, 1, 0] } },
+        pendingOrders: { $sum: { $cond: [{ $eq: ["$status", "pending"] }, 1, 0] } },
         paidOrders: { $sum: { $cond: [{ $in: ["$status", PAID_ORDER_STATUSES] }, 1, 0] } },
         cancelledOrders: { $sum: { $cond: [{ $eq: ["$status", "cancelled"] }, 1, 0] } },
         refundPendingOrders: {
-          $sum: { $cond: [{ $eq: ["$status", "refund_pending"] }, 1, 0] },
+          $sum: { $cond: [{ $eq: ["$paymentStatus", "refund_pending"] }, 1, 0] },
         },
         totalPaidAmount: {
           $sum: { $cond: [{ $in: ["$status", PAID_ORDER_STATUSES] }, "$totalAmount", 0] },
@@ -377,7 +423,7 @@ export async function getBuyerOrderStats(userId: string) {
   const recentOrders = (await OrderModel.find(match)
     .sort({ createdAt: -1 })
     .limit(5)
-    .populate("batch", "title cropName district harvestDate image farmName status")
+    .populate("batchId", "title cropName district harvestDate image farmName status")
     .lean()) as unknown as OrderLean[];
 
   return {

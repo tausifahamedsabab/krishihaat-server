@@ -122,8 +122,9 @@ test("validateBatchForOrder requires an open batch with an unpassed harvest date
   assert.throws(() => validateBatchForOrder(null), /not found/);
 });
 
-test("createBuyerOrder creates a pending-payment order without touching batch stock", async () => {
+test("createBuyerOrder creates a pending/unpaid order without touching batch stock", async () => {
   const originalFindById = BatchModel.findById;
+  const originalUserFindById = UserModel.findById;
   const originalCreate = OrderModel.create;
   let captured: Record<string, unknown> | null = null;
   let batchUpdateCalled = false;
@@ -135,41 +136,10 @@ test("createBuyerOrder creates a pending-payment order without touching batch st
     batchUpdateCalled = true;
     throw new Error("batch stock must not be updated on pending order creation");
   };
-  (OrderModel as unknown as { create: unknown }).create = async (doc: Record<string, unknown>) => {
-    captured = doc;
-    return {
-      toObject: () => ({
-        _id: new mongoose.Types.ObjectId(),
-        ...doc,
-        user: new mongoose.Types.ObjectId(USER_ID),
-        batch: new mongoose.Types.ObjectId(BATCH_ID),
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      }),
-    };
-  };
-
-  try {
-    const order = await createBuyerOrder(USER_ID, validInput);
-    assert.equal(order.status, "pending_payment");
-    assert.equal(order.totalAmount, 1260);
-    assert.equal(order.unitPricePerKg, 120);
-    assert.equal((captured as unknown as Record<string, unknown> | null)?.status, "pending_payment");
-    assert.equal(batchUpdateCalled, false);
-  } finally {
-    BatchModel.findById = originalFindById;
-    OrderModel.create = originalCreate;
-    delete (BatchModel as unknown as { findByIdAndUpdate?: unknown }).findByIdAndUpdate;
-  }
-});
-
-function stubOrderCreation(batchOverrides: Record<string, unknown>) {
-  const originalFindById = BatchModel.findById;
-  const originalCreate = OrderModel.create;
-  let captured: Record<string, unknown> | null = null;
-
-  (BatchModel as unknown as { findById: unknown }).findById = () => ({
-    lean: async () => fakeBatch(batchOverrides),
+  (UserModel as unknown as { findById: unknown }).findById = () => ({
+    select: () => ({
+      lean: async () => ({ name: "Buyer One", email: "buyer@example.com" }),
+    }),
   });
   (OrderModel as unknown as { create: unknown }).create = async (doc: Record<string, unknown>) => {
     captured = doc;
@@ -178,7 +148,57 @@ function stubOrderCreation(batchOverrides: Record<string, unknown>) {
         _id: new mongoose.Types.ObjectId(),
         ...doc,
         user: new mongoose.Types.ObjectId(USER_ID),
-        batch: new mongoose.Types.ObjectId(BATCH_ID),
+        batchId: new mongoose.Types.ObjectId(BATCH_ID),
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }),
+    };
+  };
+
+  try {
+    const order = await createBuyerOrder(USER_ID, validInput);
+    assert.equal(order.status, "pending");
+    assert.equal(order.paymentStatus, "unpaid");
+    assert.equal(order.totalAmount, 1260);
+    assert.equal(order.pricePerKg, 120);
+    // Buyer identity always comes from the authenticated user.
+    assert.equal(order.buyerName, "Buyer One");
+    assert.equal(order.buyerEmail, "buyer@example.com");
+    assert.equal(order.deliveryDistrict, "Dhaka");
+    assert.equal(order.deliveryAddress, "House 1, Road 2, Banani");
+    assert.equal((captured as unknown as Record<string, unknown> | null)?.status, "pending");
+    assert.equal((captured as unknown as Record<string, unknown> | null)?.paymentStatus, "unpaid");
+    assert.equal(batchUpdateCalled, false);
+  } finally {
+    BatchModel.findById = originalFindById;
+    UserModel.findById = originalUserFindById;
+    OrderModel.create = originalCreate;
+    delete (BatchModel as unknown as { findByIdAndUpdate?: unknown }).findByIdAndUpdate;
+  }
+});
+
+function stubOrderCreation(batchOverrides: Record<string, unknown>) {
+  const originalFindById = BatchModel.findById;
+  const originalUserFindById = UserModel.findById;
+  const originalCreate = OrderModel.create;
+  let captured: Record<string, unknown> | null = null;
+
+  (BatchModel as unknown as { findById: unknown }).findById = () => ({
+    lean: async () => fakeBatch(batchOverrides),
+  });
+  (UserModel as unknown as { findById: unknown }).findById = () => ({
+    select: () => ({
+      lean: async () => ({ name: "Buyer One", email: "buyer@example.com" }),
+    }),
+  });
+  (OrderModel as unknown as { create: unknown }).create = async (doc: Record<string, unknown>) => {
+    captured = doc;
+    return {
+      toObject: () => ({
+        _id: new mongoose.Types.ObjectId(),
+        ...doc,
+        user: new mongoose.Types.ObjectId(USER_ID),
+        batchId: new mongoose.Types.ObjectId(BATCH_ID),
         createdAt: new Date(),
         updatedAt: new Date(),
       }),
@@ -189,6 +209,7 @@ function stubOrderCreation(batchOverrides: Record<string, unknown>) {
     captured: () => captured,
     restore() {
       BatchModel.findById = originalFindById;
+      UserModel.findById = originalUserFindById;
       OrderModel.create = originalCreate;
     },
   };
@@ -277,12 +298,15 @@ test("stored order type stays a snapshot when the batch listing type changes lat
       listingType: "upcoming", // batch reclassified after the order was placed
     },
     quantityKg: 10,
-    unitPricePerKg: 120,
+    pricePerKg: 120,
     deliveryCharge: 60,
     totalAmount: 1260,
-    status: "pending_payment",
+    status: "pending",
     orderType: "normal", // snapshot taken while the batch was ready
-    delivery: { fullName: "Rahim Uddin", phone: "0123456789", district: "Dhaka", address: "House 1" },
+    buyerName: "Rahim Uddin",
+    buyerPhone: "0123456789",
+    deliveryDistrict: "Dhaka",
+    deliveryAddress: "House 1",
     createdAt: new Date(),
     updatedAt: new Date(),
   };
@@ -585,7 +609,7 @@ function queuedOrder(id: string, quantityKg: number, minutesAgo: number): FakeQu
     _id: new mongoose.Types.ObjectId(id),
     quantityKg,
     createdAt: new Date(Date.now() - minutesAgo * 60000),
-    status: "pending_payment",
+    status: "pending",
     preorderState: "queued",
   };
 }
@@ -595,7 +619,7 @@ function allocatedOrder(id: string, quantityKg: number, minutesAgo: number): Fak
     _id: new mongoose.Types.ObjectId(id),
     quantityKg,
     createdAt: new Date(Date.now() - minutesAgo * 60000),
-    status: "pending_payment",
+    status: "pending",
     preorderState: "allocated",
     allocatedAt: new Date(Date.now() - 60000),
     allocationExpiresAt: new Date(Date.now() + 3600000),
@@ -795,7 +819,7 @@ test("legacy and ineligible orders are never allocated", async () => {
       _id: new mongoose.Types.ObjectId(QUEUE_ID_1),
       quantityKg: 60,
       createdAt: new Date(),
-      status: "pending_payment",
+      status: "pending",
     },
     // Cancelled order that still carries a queued state.
     {
@@ -897,7 +921,7 @@ test("expiry sweep never touches paid or legacy orders", async () => {
     _id: new mongoose.Types.ObjectId(QUEUE_ID_2),
     quantityKg: 20,
     createdAt: new Date(),
-    status: "pending_payment",
+    status: "pending",
   };
   const expired = allocatedOrder(QUEUE_ID_3, 10, 3);
   expired.allocationExpiresAt = new Date(now.getTime() - 1000);

@@ -76,11 +76,11 @@ function setupGatewayFakes(
     },
     order: {
       _id: new mongoose.Types.ObjectId(ORDER_ID),
-      batch: new mongoose.Types.ObjectId(BATCH_ID),
+      batchId: new mongoose.Types.ObjectId(BATCH_ID),
       user: new mongoose.Types.ObjectId(USER_ID),
       quantityKg: 10,
       totalAmount: 1260,
-      status: "pending_payment",
+      status: "pending",
       ...(options.orderPreorderState ? { preorderState: options.orderPreorderState } : {}),
     },
     batch: {
@@ -195,7 +195,7 @@ test("evaluateValidation accepts VALID/VALIDATED only with matching tran/amount/
   assert.equal(evaluateValidation({ ...base, currency: "USD" }, expected), false);
 });
 
-test("successful validation decrements stock exactly once and marks order paid", async () => {
+test("successful validation decrements stock exactly once and confirms the order", async () => {
   const fake = setupGatewayFakes();
   const counter = { calls: 0 };
   try {
@@ -206,7 +206,8 @@ test("successful validation decrements stock exactly once and marks order paid",
     );
     assert.equal(first.outcome, "success");
     assert.equal(fake.state.batch.availableKg, 90);
-    assert.equal(fake.state.order.status, "paid");
+    assert.equal(fake.state.order.status, "confirmed");
+    assert.equal(fake.state.order.paymentStatus, "paid");
     assert.equal(fake.state.payment.status, "validated");
 
     // Duplicate callback (e.g. IPN after browser return): no second decrement.
@@ -252,7 +253,8 @@ test("allocated preorder payment finalizes without decrementing stock again", as
     assert.equal(result.outcome, "success");
     // Stock was reserved at allocation time; paying must not decrement it again.
     assert.equal(fake.state.batch.availableKg, 100);
-    assert.equal(fake.state.order.status, "paid");
+    assert.equal(fake.state.order.status, "confirmed");
+    assert.equal(fake.state.order.paymentStatus, "paid");
     assert.equal(fake.state.order.preorderState, "fulfilled");
   } finally {
     fake.restore();
@@ -293,7 +295,7 @@ test("wrong amount from gateway validation never changes stock or pays the order
     );
     assert.equal(result.outcome, "invalid");
     assert.equal(fake.state.batch.availableKg, 100);
-    assert.equal(fake.state.order.status, "pending_payment");
+    assert.equal(fake.state.order.status, "pending");
     assert.equal(fake.state.payment.status, "failed");
   } finally {
     fake.restore();
@@ -311,7 +313,8 @@ test("failed and cancelled callbacks never decrement stock", async () => {
       );
       assert.equal(result.outcome, kind === "fail" ? "failed" : "cancelled");
       assert.equal(fake.state.batch.availableKg, 100);
-      assert.equal(fake.state.order.status, "pending_payment");
+      // PDF workflow: the order becomes failed on fail/cancel.
+      assert.equal(fake.state.order.status, "failed");
     } finally {
       fake.restore();
     }
@@ -343,6 +346,7 @@ test("initiateSslSession posts form params to the sandbox v4 endpoint", async ()
 
 test("initiatePaymentForOrder creates a pending payment record without decrementing stock", async () => {
   const originalOrderFindOne = OrderModel.findOne;
+  const originalOrderUpdate = OrderModel.findOneAndUpdate;
   const originalUserFindById = UserModel.findById;
   const originalCreate = PaymentModel.create;
   const originalBatchUpdate = BatchModel.findOneAndUpdate;
@@ -352,10 +356,17 @@ test("initiatePaymentForOrder creates a pending payment record without decrement
   (OrderModel as unknown as { findOne: unknown }).findOne = () => ({
     lean: async () => ({
       _id: new mongoose.Types.ObjectId(ORDER_ID),
+      batchId: new mongoose.Types.ObjectId(BATCH_ID),
       totalAmount: 1260,
-      status: "pending_payment",
-      delivery: { fullName: "Buyer", phone: "0123", district: "Dhaka", address: "House 1" },
+      status: "pending",
+      buyerName: "Buyer",
+      buyerPhone: "0123",
+      deliveryAddress: "House 1",
+      deliveryDistrict: "Dhaka",
     }),
+  });
+  (OrderModel as unknown as { findOneAndUpdate: unknown }).findOneAndUpdate = () => ({
+    lean: async () => ({}),
   });
   (UserModel as unknown as { findById: unknown }).findById = () => ({
     select: () => ({
@@ -388,6 +399,7 @@ test("initiatePaymentForOrder creates a pending payment record without decrement
     assert.equal(batchTouched, false);
   } finally {
     OrderModel.findOne = originalOrderFindOne;
+    OrderModel.findOneAndUpdate = originalOrderUpdate;
     UserModel.findById = originalUserFindById;
     PaymentModel.create = originalCreate;
     BatchModel.findOneAndUpdate = originalBatchUpdate;
@@ -402,9 +414,9 @@ test("initiatePaymentForOrder blocks queued preorders until stock is allocated",
   (OrderModel as unknown as { findOne: unknown }).findOne = () => ({
     lean: async () => ({
       _id: new mongoose.Types.ObjectId(ORDER_ID),
-      batch: new mongoose.Types.ObjectId(BATCH_ID),
+      batchId: new mongoose.Types.ObjectId(BATCH_ID),
       totalAmount: 1260,
-      status: "pending_payment",
+      status: "pending",
       orderType: "preorder",
       preorderState: "queued",
       delivery: { fullName: "Buyer", phone: "0123", district: "Dhaka", address: "House 1" },
@@ -433,7 +445,7 @@ test("initiatePaymentForOrder fails safely when SSLCommerz is not configured", a
     lean: async () => ({
       _id: new mongoose.Types.ObjectId(ORDER_ID),
       totalAmount: 100,
-      status: "pending_payment",
+      status: "pending",
       delivery: { fullName: "B", phone: "01", district: "Dhaka", address: "House" },
     }),
   });

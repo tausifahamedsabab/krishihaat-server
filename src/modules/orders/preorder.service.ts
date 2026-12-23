@@ -43,7 +43,7 @@ async function releaseExpiredAllocations(batchId: string, now: Date): Promise<nu
       batch: batchId,
       orderType: "preorder",
       preorderState: "allocated",
-      status: "pending_payment",
+      status: "pending",
       allocationExpiresAt: { $lte: now },
     })
       .sort({ allocationExpiresAt: 1, _id: 1 })
@@ -55,7 +55,7 @@ async function releaseExpiredAllocations(batchId: string, now: Date): Promise<nu
         _id: expired._id,
         orderType: "preorder",
         preorderState: "allocated",
-        status: "pending_payment",
+        status: "pending",
       },
       {
         $set: {
@@ -92,7 +92,7 @@ async function allocateQueuedPreorders(batchId: string, now: Date): Promise<stri
       batch: batchId,
       orderType: "preorder",
       preorderState: "queued",
-      status: "pending_payment",
+      status: "pending",
     })
       .sort({ createdAt: 1, _id: 1 })
       .lean()) as AllocatableOrderLean | null;
@@ -110,7 +110,7 @@ async function allocateQueuedPreorders(batchId: string, now: Date): Promise<stri
         _id: next._id,
         orderType: "preorder",
         preorderState: "queued",
-        status: "pending_payment",
+        status: "pending",
       },
       {
         $set: {
@@ -170,7 +170,7 @@ export async function processExpiredPreorderAllocations(
   const batchIds = (await OrderModel.distinct("batch", {
     orderType: "preorder",
     preorderState: "allocated",
-    status: "pending_payment",
+    status: "pending",
     allocationExpiresAt: { $lte: now },
   })) as unknown as mongoose.Types.ObjectId[];
 

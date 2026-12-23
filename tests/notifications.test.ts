@@ -56,10 +56,10 @@ function fakeOrder(overrides: Record<string, unknown> = {}) {
   return {
     _id: new mongoose.Types.ObjectId(ORDER_ID),
     user: new mongoose.Types.ObjectId(BUYER_ID),
-    batch: new mongoose.Types.ObjectId(BATCH_ID),
+    batchId: new mongoose.Types.ObjectId(BATCH_ID),
     quantityKg: 10,
     totalAmount: 1260,
-    status: "pending_payment",
+    status: "pending",
     createdAt: new Date("2026-12-20T10:00:00Z"),
     updatedAt: new Date("2026-12-20T10:00:00Z"),
     ...overrides,

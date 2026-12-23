@@ -173,6 +173,7 @@ test("runtime DB disconnect makes readiness unhealthy and DB errors map to safe 
 
 test("SSLCommerz initiation timeout maps to safe 502 and does not mark payment paid", async () => {
   const originalOrderFindOne = OrderModel.findOne;
+  const originalOrderUpdate = OrderModel.findOneAndUpdate;
   const originalUserFindById = UserModel.findById;
   const originalCreate = PaymentModel.create;
   const originalFindOneAndUpdate = PaymentModel.findOneAndUpdate;
@@ -183,10 +184,17 @@ test("SSLCommerz initiation timeout maps to safe 502 and does not mark payment p
   (OrderModel as unknown as { findOne: unknown }).findOne = () => ({
     lean: async () => ({
       _id: new mongoose.Types.ObjectId("507f1f77bcf86cd799439022"),
+      batchId: new mongoose.Types.ObjectId("507f1f77bcf86cd799439033"),
       totalAmount: 1260,
-      status: "pending_payment",
-      delivery: { fullName: "Buyer", phone: "0123", district: "Dhaka", address: "House 1" },
+      status: "pending",
+      buyerName: "Buyer",
+      buyerPhone: "0123",
+      deliveryAddress: "House 1",
+      deliveryDistrict: "Dhaka",
     }),
+  });
+  (OrderModel as unknown as { findOneAndUpdate: unknown }).findOneAndUpdate = () => ({
+    lean: async () => ({}),
   });
   (UserModel as unknown as { findById: unknown }).findById = () => ({
     select: () => ({ lean: async () => ({ _id: new mongoose.Types.ObjectId("507f1f77bcf86cd799439011"), name: "Buyer", email: "b@example.com", phone: "0123" }) }),
@@ -225,6 +233,7 @@ test("SSLCommerz initiation timeout maps to safe 502 and does not mark payment p
     assert.notEqual(update.$set.status, "validated");
   } finally {
     OrderModel.findOne = originalOrderFindOne;
+    OrderModel.findOneAndUpdate = originalOrderUpdate;
     UserModel.findById = originalUserFindById;
     PaymentModel.create = originalCreate;
     PaymentModel.findOneAndUpdate = originalFindOneAndUpdate;
@@ -251,12 +260,12 @@ test("SSLCommerz validation timeout returns safe 502 and leaves payment unvalida
   };
   const order = {
     _id: new mongoose.Types.ObjectId("507f1f77bcf86cd799439022"),
-    batch: new mongoose.Types.ObjectId("507f1f77bcf86cd799439033"),
+    batchId: new mongoose.Types.ObjectId("507f1f77bcf86cd799439033"),
     quantityKg: 10,
     totalAmount: 1260,
-    status: "pending_payment",
+    status: "pending",
   };
-  const batch = { _id: new mongoose.Types.ObjectId("507f1f77bcf86cd799439033"), status: "Open", availableKg: 100 };
+  const batch = { _id: new mongoose.Types.ObjectId("507f1f77bcf86cd799439033"), status: "open", availableKg: 100 };
 
   const originals = {
     pFindOne: PaymentModel.findOne,
@@ -290,7 +299,7 @@ test("SSLCommerz validation timeout returns safe 502 and leaves payment unvalida
     assert.equal(paymentUpdates, 0);
     assert.equal(orderUpdates, 0);
     assert.equal(batchUpdates, 0);
-    assert.equal(order.status, "pending_payment");
+    assert.equal(order.status, "pending");
     assert.equal(payment.status, "initiated");
   } finally {
     PaymentModel.findOne = originals.pFindOne;

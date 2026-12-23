@@ -475,8 +475,8 @@ export async function deleteOwnBatch(operatorId: string, batchId: string): Promi
   }
 
   const blockingOrder = await OrderModel.exists({
-    batch: batch._id,
-    status: { $in: ["pending_payment", ...PAID_ORDER_STATUSES] },
+    batchId: batch._id,
+    status: { $in: ["pending", ...PAID_ORDER_STATUSES] },
   });
   if (blockingOrder) {
     throw new HttpError(409, "Batches with pending or paid orders cannot be deleted.");
@@ -510,19 +510,20 @@ export function assertBatchTransition(current: BatchStatus, target: BatchStatus)
 
 async function handleBatchCancellationEffects(batchId: Types.ObjectId): Promise<void> {
   await OrderModel.updateMany(
-    { batch: batchId, status: "pending_payment" },
+    { batchId, status: "pending" },
     { $set: { status: "cancelled" } },
   );
 
-  const paidOrders = await OrderModel.find({ batch: batchId, status: "paid" })
+  const paidOrders = await OrderModel.find({ batchId, status: "confirmed" })
     .select("_id")
     .lean();
   const paidOrderIds = (paidOrders as unknown as { _id: Types.ObjectId }[]).map((order) => order._id);
 
   if (paidOrderIds.length > 0) {
+    // PDF: confirmed orders become cancelled with paymentStatus refund_pending.
     await OrderModel.updateMany(
       { _id: { $in: paidOrderIds } },
-      { $set: { status: "refund_pending" } },
+      { $set: { status: "cancelled", paymentStatus: "refund_pending" } },
     );
     await PaymentModel.updateMany(
       { order: { $in: paidOrderIds }, status: "validated" },
@@ -567,12 +568,12 @@ export async function transitionBatchStatus(
   } else if (targetStatus === "dispatched") {
     // PDF batch status table: every confirmed order follows the batch.
     await OrderModel.updateMany(
-      { batch: updated._id, status: "paid" },
+      { batchId: updated._id, status: "confirmed" },
       { $set: { status: "dispatched" } },
     );
   } else if (targetStatus === "delivered") {
     await OrderModel.updateMany(
-      { batch: updated._id, status: "dispatched" },
+      { batchId: updated._id, status: "dispatched" },
       { $set: { status: "delivered" } },
     );
   }
@@ -584,7 +585,7 @@ interface OperatorOrderLean {
   _id: Types.ObjectId;
   user: { _id: Types.ObjectId; name: string; email: string; phone?: string | null } | Types.ObjectId;
   quantityKg: number;
-  unitPricePerKg: number;
+  pricePerKg: number;
   deliveryCharge: number;
   totalAmount: number;
   status: string;
@@ -592,7 +593,10 @@ interface OperatorOrderLean {
   preorderState?: PreorderState;
   allocatedAt?: Date | null;
   allocationExpiresAt?: Date | null;
-  delivery: { fullName: string; phone: string; district: string; address: string };
+  buyerName?: string;
+  buyerPhone?: string;
+  deliveryAddress?: string;
+  deliveryDistrict?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -608,7 +612,7 @@ export async function listBatchOrders(
   }
 
   const skip = (options.page - 1) * options.limit;
-  const filter = { batch: batch._id };
+  const filter = { batchId: batch._id };
   const [total, orders, summaryRows] = await Promise.all([
     OrderModel.countDocuments(filter),
     OrderModel.find(filter)
@@ -624,7 +628,7 @@ export async function listBatchOrders(
           _id: null,
           totalOrders: { $sum: 1 },
           totalQuantityKg: { $sum: "$quantityKg" },
-          pendingOrders: { $sum: { $cond: [{ $eq: ["$status", "pending_payment"] }, 1, 0] } },
+          pendingOrders: { $sum: { $cond: [{ $eq: ["$status", "pending"] }, 1, 0] } },
           paidOrders: { $sum: { $cond: [{ $in: ["$status", PAID_ORDER_STATUSES] }, 1, 0] } },
           paidRevenue: { $sum: { $cond: [{ $in: ["$status", PAID_ORDER_STATUSES] }, "$totalAmount", 0] } },
         },
@@ -667,24 +671,26 @@ export async function listBatchOrders(
         id: String(order._id),
         buyer: {
           id: String((buyer as { _id?: Types.ObjectId })._id ?? order.user),
-          name: buyer.name ?? order.delivery.fullName,
+          name: buyer.name ?? order.buyerName ?? "",
           email: buyer.email ?? null,
-          phone: buyer.phone ?? order.delivery.phone,
+          phone: buyer.phone ?? order.buyerPhone ?? null,
         },
         quantityKg: order.quantityKg,
-        unitPricePerKg: order.unitPricePerKg,
+        pricePerKg: order.pricePerKg,
         deliveryCharge: order.deliveryCharge,
         totalAmount: order.totalAmount,
         status: order.status,
         // Legacy orders without a stored type are preorders.
         orderType: order.orderType ?? "preorder",
+        buyerPhone: order.buyerPhone ?? null,
+        deliveryAddress: order.deliveryAddress ?? null,
+        deliveryDistrict: order.deliveryDistrict ?? null,
         // Stored preorder queue snapshot - never derived from current stock.
         preorderState: order.preorderState ?? null,
         allocatedAt: order.allocatedAt ?? null,
         allocationExpiresAt: order.allocationExpiresAt ?? null,
         paymentStatus: payment?.status ?? null,
         paymentTranId: payment?.tranId ?? null,
-        delivery: order.delivery,
         createdAt: order.createdAt,
         updatedAt: order.updatedAt,
       };
@@ -730,7 +736,7 @@ export async function getOperatorStats(operatorId: string) {
       $group: {
         _id: null,
         totalOrders: { $sum: 1 },
-        pendingOrders: { $sum: { $cond: [{ $eq: ["$status", "pending_payment"] }, 1, 0] } },
+        pendingOrders: { $sum: { $cond: [{ $eq: ["$status", "pending"] }, 1, 0] } },
         paidRevenue: { $sum: { $cond: [{ $in: ["$status", PAID_ORDER_STATUSES] }, "$totalAmount", 0] } },
       },
     },
@@ -897,7 +903,7 @@ async function getOrderSummariesByBatchId(batchIds: Types.ObjectId[]) {
       $group: {
         _id: "$batch",
         totalOrders: { $sum: 1 },
-        pendingOrders: { $sum: { $cond: [{ $eq: ["$status", "pending_payment"] }, 1, 0] } },
+        pendingOrders: { $sum: { $cond: [{ $eq: ["$status", "pending"] }, 1, 0] } },
         paidOrders: { $sum: { $cond: [{ $in: ["$status", PAID_ORDER_STATUSES] }, 1, 0] } },
         paidRevenue: { $sum: { $cond: [{ $in: ["$status", PAID_ORDER_STATUSES] }, "$totalAmount", 0] } },
       },

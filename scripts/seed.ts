@@ -166,19 +166,27 @@ async function main(): Promise<void> {
 
     const totalAmount = paidOrder.quantityKg * spec.pricePerKg + spec.deliveryCharge;
     const order = await OrderModel.create({
-      user: buyerId,
-      batch: batchId,
+      batchId,
+      batchTitle: spec.title,
+      cropName: spec.cropName,
+      image: spec.image,
+      harvestDate: seedBatchHarvestDate(spec),
+      operatorEmail: spec.operatorEmail,
+      farmName: SEED_USERS.find((user) => user.email === spec.operatorEmail)?.farmName ?? "Seed Farm",
+      buyerName: "Demo Buyer",
+      buyerEmail: "buyer@krishihaat.demo",
+      buyerPhone: "01700000003",
+      deliveryAddress: "Banani, Dhaka",
+      deliveryDistrict: "Dhaka",
       quantityKg: paidOrder.quantityKg,
-      unitPricePerKg: spec.pricePerKg,
+      pricePerKg: spec.pricePerKg,
       deliveryCharge: spec.deliveryCharge,
       totalAmount,
-      status: "paid",
-      delivery: {
-        fullName: "Demo Buyer",
-        phone: "01700000003",
-        district: "Dhaka",
-        address: "Banani, Dhaka",
-      },
+      status: "confirmed",
+      paymentStatus: "paid",
+      tranId: paidOrder.tranId,
+      user: buyerId,
+      orderType: "normal",
     });
 
     await PaymentModel.create({
