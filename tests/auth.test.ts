@@ -4,7 +4,7 @@ import { test } from "node:test";
 import express from "express";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 
-import { userAdditionalFields, validatePasswordComplexity } from "../src/config/auth.js";
+import { resolveSignupRole, userAdditionalFields, validatePasswordComplexity } from "../src/config/auth.js";
 import { createVerifyToken } from "../src/common/middleware/auth.js";
 import { verifyAdmin, verifyBuyer, verifyOperator, verifyUser } from "../src/common/middleware/roles.js";
 import { UserModel } from "../src/modules/users/user.model.js";
@@ -254,6 +254,16 @@ test("only buyers pass the order guard", async () => {
   } finally {
     await ctx.close();
   }
+});
+
+test("signup account type only ever yields user or operator", () => {
+  assert.equal(resolveSignupRole("operator"), "operator");
+  assert.equal(resolveSignupRole("user"), "user");
+  // Anything else - including a forged admin request - is a buyer.
+  assert.equal(resolveSignupRole("admin"), "user");
+  assert.equal(resolveSignupRole("superadmin"), "user");
+  assert.equal(resolveSignupRole(undefined), "user");
+  assert.equal(resolveSignupRole(null), "user");
 });
 
 test("role and isVerified are server-owned additional fields with safe defaults", () => {

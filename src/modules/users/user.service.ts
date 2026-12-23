@@ -213,9 +213,13 @@ export async function listAdminUsers(options: {
   } else if (options.verification === "unverified") {
     filter.isVerified = false;
   } else if (options.verification === "pending_operator") {
-    filter.role = "user";
+    // Awaiting verification: either a buyer application (farm name with the
+    // buyer role) or an operator account created through registration.
     filter.isVerified = false;
-    filter.farmName = { $exists: true, $nin: [null, ""] };
+    filter.$or = [
+      { role: "operator" },
+      { role: "user", farmName: { $exists: true, $nin: [null, ""] } },
+    ];
   } else if (options.verification) {
     throw new HttpError(400, "Verification filter must be verified, unverified or pending_operator.");
   }

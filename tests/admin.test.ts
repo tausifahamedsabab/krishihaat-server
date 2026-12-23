@@ -140,9 +140,12 @@ test("listAdminUsers builds pending_operator filter correctly", async () => {
   try {
     await listAdminUsers({ page: 1, limit: 10, verification: "pending_operator" });
     const filter = capturedFilter as unknown as Record<string, unknown> | null;
-    assert.equal(filter?.role, "user");
     assert.equal(filter?.isVerified, false);
-    assert.ok(filter?.farmName);
+    // Both a buyer application and a registered unverified operator count.
+    assert.deepEqual(filter?.$or, [
+      { role: "operator" },
+      { role: "user", farmName: { $exists: true, $nin: [null, ""] } },
+    ]);
   } finally {
     UserModel.find = originalFind;
     UserModel.countDocuments = originalCount;

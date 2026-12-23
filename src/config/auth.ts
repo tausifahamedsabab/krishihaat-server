@@ -23,6 +23,8 @@ export const userAdditionalFields = {
   district: { type: "string", required: false, input: true, returned: true },
   address: { type: "string", required: false, input: true, returned: true },
   farmName: { type: "string", required: false, input: true, returned: true },
+  // Signup hint only (never stored): the create hook maps it to a role.
+  accountType: { type: "string", required: false, input: true, returned: false },
   role: {
     type: [...USER_ROLES] as ["user", "operator", "admin"],
     required: false,
@@ -47,6 +49,15 @@ export function validatePasswordComplexity(password: unknown): string | null {
     return "Password must contain at least one uppercase and one lowercase letter.";
   }
   return null;
+}
+
+/**
+ * Maps the signup account type to a role. Only the exact value "operator"
+ * creates an operator (still unverified); anything else - including a
+ * client-supplied "admin" - is a buyer.
+ */
+export function resolveSignupRole(accountType: unknown): "user" | "operator" {
+  return accountType === "operator" ? "operator" : "user";
 }
 
 export interface CreateAuthOptions {
@@ -118,6 +129,19 @@ export function createAuth(options: CreateAuthOptions) {
           }
         }
       }),
+    },
+    databaseHooks: {
+      user: {
+        create: {
+          before: async (user) => {
+            const record = user as Record<string, unknown>;
+            const { accountType, ...rest } = record;
+            // Never trust a client role: it is derived from the account type
+            // and always starts unverified (admin can never be self-assigned).
+            return { data: { ...rest, role: resolveSignupRole(accountType) } };
+          },
+        },
+      },
     },
     plugins: [
       jwt({
