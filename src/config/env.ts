@@ -139,6 +139,7 @@ export interface EnvSource {
   GEMINI_API_KEY?: string;
   GEMINI_MODEL?: string;
   MAINTENANCE_MODE?: string;
+  ENABLE_STOCK_OUT_PREORDER?: string;
 }
 
 const COOKIE_SAME_SITE_VALUES = ["lax", "none", "strict"] as const;
@@ -217,6 +218,10 @@ export function buildEnv(source: EnvSource) {
     // Maintenance mode: when true, public API routes return 503 MAINTENANCE_MODE.
     // /api/health remains accessible; verified DB-backed admins may bypass.
     maintenanceMode: parseBooleanEnv(source.MAINTENANCE_MODE, false),
+    // Extra feature (not an assignment requirement): allow stock-out
+    // preorders that join the FIFO queue. Off by default so the PDF's
+    // "Sold Out" behavior applies unless explicitly enabled.
+    enableStockOutPreorder: parseBooleanEnv(source.ENABLE_STOCK_OUT_PREORDER, false),
   } as const;
 }
 

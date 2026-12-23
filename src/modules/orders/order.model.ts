@@ -1,8 +1,22 @@
 import mongoose, { Schema } from "mongoose";
 
-export const ORDER_STATUSES = ["pending_payment", "paid", "cancelled", "refund_pending"] as const;
+export const ORDER_STATUSES = [
+  "pending_payment",
+  "paid",
+  "dispatched",
+  "delivered",
+  "cancelled",
+  "refund_pending",
+] as const;
 
 export type OrderStatus = (typeof ORDER_STATUSES)[number];
+
+/**
+ * Statuses of an order whose payment is confirmed, including later
+ * fulfilment stages. Revenue and "paid" counts use this set so dispatching
+ * or delivering a batch never makes money disappear from the totals.
+ */
+export const PAID_ORDER_STATUSES = ["paid", "dispatched", "delivered"] as const;
 
 export const ORDER_TYPES = ["normal", "preorder"] as const;
 

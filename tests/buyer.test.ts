@@ -99,21 +99,26 @@ test("validateOrderQuantity enforces minimum and available quantity", () => {
   validateOrderQuantity(fakeBatch(), 10);
 });
 
-test("validateBatchForOrder allows Open and Dispatched but rejects terminal batches", () => {
+test("validateBatchForOrder requires an open batch with an unpassed harvest date", () => {
   assert.doesNotThrow(() => validateBatchForOrder(fakeBatch({ status: "Open" }) as never));
+  // The harvest day itself has not "passed".
   assert.doesNotThrow(() =>
-    validateBatchForOrder(
-      fakeBatch({ status: "Dispatched", harvestDate: new Date(Date.now() - 86400000) }) as never,
-    ),
+    validateBatchForOrder(fakeBatch({ status: "Open", harvestDate: new Date() }) as never),
   );
-  assert.throws(
-    () => validateBatchForOrder(fakeBatch({ status: "Cancelled" }) as never),
-    /not accepting new orders/,
-  );
-  assert.throws(
-    () => validateBatchForOrder(fakeBatch({ status: "Delivered" }) as never),
-    /not accepting new orders/,
-  );
+  // Dispatched, Delivered and Cancelled batches cannot be ordered.
+  for (const status of ["Dispatched", "Delivered", "Cancelled"]) {
+    assert.throws(() => validateBatchForOrder(fakeBatch({ status }) as never), /not open for orders/);
+  }
+  // A passed harvest date cannot be ordered, regardless of listingType.
+  for (const listingType of ["ready", "upcoming", undefined]) {
+    assert.throws(
+      () =>
+        validateBatchForOrder(
+          fakeBatch({ harvestDate: new Date(Date.now() - 86400000), listingType }) as never,
+        ),
+      /harvest date for this batch has passed/,
+    );
+  }
   assert.throws(() => validateBatchForOrder(null), /not found/);
 });
 
@@ -207,10 +212,22 @@ test("createBuyerOrder sells available stock as a Normal Order regardless of lis
   }
 });
 
-test("createBuyerOrder queues a Preorder when the batch is stocked out", async () => {
+test("createBuyerOrder refuses a stocked-out batch by default (PDF Sold Out)", async () => {
+  const flow = stubOrderCreation({ availableKg: 0 });
+  try {
+    await assert.rejects(
+      createBuyerOrder(USER_ID, validInput, { allowStockOutPreorder: false }),
+      /sold out/,
+    );
+  } finally {
+    flow.restore();
+  }
+});
+
+test("createBuyerOrder queues a Preorder when stock-out preorder is enabled", async () => {
   const flow = stubOrderCreation({ availableKg: 0, listingType: "upcoming" });
   try {
-    const order = await createBuyerOrder(USER_ID, validInput);
+    const order = await createBuyerOrder(USER_ID, validInput, { allowStockOutPreorder: true });
     assert.equal(order.orderType, "preorder");
     assert.equal(order.preorderState, "queued");
     assert.equal(flow.captured()?.orderType, "preorder");
@@ -229,11 +246,15 @@ test("client-supplied orderType and preorderState are ignored", async () => {
   assert.equal("orderType" in parsed, false);
   assert.equal("preorderState" in parsed, false);
 
-  // A stocked-out batch still queues a preorder even if the client asks
-  // for a normal order.
+  // A stocked-out batch still queues a preorder (when the extra feature is
+  // enabled) even if the client asks for a normal order.
   const flow = stubOrderCreation({ availableKg: 0 });
   try {
-    const order = await createBuyerOrder(USER_ID, parseBuyerOrderInput({ ...validInput, orderType: "normal" }));
+    const order = await createBuyerOrder(
+      USER_ID,
+      parseBuyerOrderInput({ ...validInput, orderType: "normal" }),
+      { allowStockOutPreorder: true },
+    );
     assert.equal(order.orderType, "preorder");
     assert.equal(order.preorderState, "queued");
   } finally {
@@ -289,9 +310,8 @@ test("legacy orders without orderType serialize as preorder", () => {
   assert.equal(serialized.orderType, "preorder");
 });
 
-test("ready batches create Normal Orders with today's or a past harvest date", async () => {
-  // Yesterday's harvest date is still orderable for ready stock.
-  let flow = stubOrderCreation({ listingType: "ready", harvestDate: new Date(Date.now() - 86400000) });
+test("ready batches create Normal Orders with today's harvest date", async () => {
+  const flow = stubOrderCreation({ listingType: "ready", harvestDate: new Date() });
   try {
     const order = await createBuyerOrder(USER_ID, validInput);
     assert.equal(order.orderType, "normal");
@@ -299,20 +319,10 @@ test("ready batches create Normal Orders with today's or a past harvest date", a
   } finally {
     flow.restore();
   }
-
-  // Harvest date today counts as ready too.
-  flow = stubOrderCreation({ listingType: "ready", harvestDate: new Date() });
-  try {
-    const order = await createBuyerOrder(USER_ID, validInput);
-    assert.equal(order.orderType, "normal");
-  } finally {
-    flow.restore();
-  }
 });
 
-test("harvest date no longer gates ordering", async () => {
-  // A past harvest date does not block a stocked batch, regardless of the
-  // legacy listingType value.
+test("harvest date gates ordering even for ready batches", async () => {
+  // PDF rule: a buyer can order only if the harvest date has not passed.
   for (const overrides of [
     { listingType: "upcoming", harvestDate: new Date("2020-01-01") },
     { listingType: "ready", harvestDate: new Date("2020-01-01") },
@@ -320,8 +330,7 @@ test("harvest date no longer gates ordering", async () => {
   ]) {
     const flow = stubOrderCreation(overrides);
     try {
-      const order = await createBuyerOrder(USER_ID, validInput);
-      assert.equal(order.orderType, "normal");
+      await assert.rejects(createBuyerOrder(USER_ID, validInput), /harvest date for this batch has passed/);
     } finally {
       flow.restore();
     }
@@ -331,7 +340,7 @@ test("harvest date no longer gates ordering", async () => {
 test("stocked batches keep quantity and terminal-status validations", async () => {
   assert.throws(
     () => validateBatchForOrder(fakeBatch({ status: "Delivered" }) as never),
-    /not accepting new orders/,
+    /not open for orders/,
   );
 
   const flow = stubOrderCreation({ availableKg: 5 });

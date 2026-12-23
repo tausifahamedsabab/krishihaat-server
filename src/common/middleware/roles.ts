@@ -12,6 +12,24 @@ export function verifyUser(req: Request, res: Response, next: NextFunction): voi
   next();
 }
 
+/**
+ * Only buyers (role "user") may place orders. Operators and admins manage
+ * their own dashboards instead.
+ */
+export function verifyBuyer(req: Request, res: Response, next: NextFunction): void {
+  if (!req.user) {
+    res.status(401).json({ success: false, message: "Unauthorized" });
+    return;
+  }
+
+  if (req.user.role !== "user") {
+    forbidden(res, "Only buyers can place orders.");
+    return;
+  }
+
+  next();
+}
+
 export function verifyOperator(req: Request, res: Response, next: NextFunction): void {
   if (!req.user) {
     res.status(401).json({ success: false, message: "Unauthorized" });

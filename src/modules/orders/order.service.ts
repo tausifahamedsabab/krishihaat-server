@@ -1,14 +1,12 @@
 import mongoose, { Types } from "mongoose";
 
 import { HttpError } from "../../common/http-error.js";
-import {
-  BATCH_ORDERABLE_STATUSES,
-  BatchModel,
-  type BatchDocumentFields,
-} from "../batches/batch.model.js";
+import { env } from "../../config/env.js";
+import { BatchModel, type BatchDocumentFields } from "../batches/batch.model.js";
 import {
   ORDER_STATUSES,
   OrderModel,
+  PAID_ORDER_STATUSES,
   type OrderStatus,
   type OrderType,
   type PreorderState,
@@ -127,15 +125,25 @@ export function parseBuyerOrderInput(body: Record<string, unknown>): BuyerOrderI
   };
 }
 
-export function validateBatchForOrder(batch: BatchLean | null): BatchLean {
+function startOfUtcDay(date: Date): number {
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
+}
+
+/**
+ * PDF business rule: a buyer can order only from a batch that is "Open" and
+ * whose harvest date has not passed (the harvest day itself is still valid).
+ * Dispatched, Delivered and Cancelled batches cannot be ordered. The legacy
+ * `listingType` classification never decides this.
+ */
+export function validateBatchForOrder(batch: BatchLean | null, now: Date = new Date()): BatchLean {
   if (!batch) {
     throw new HttpError(404, "Harvest batch not found.");
   }
-  // Open and Dispatched batches may still sell remaining stock; Delivered
-  // and Cancelled are terminal for new orders. The harvest date no longer
-  // decides order eligibility (listingType must not gate normal orders).
-  if (!(BATCH_ORDERABLE_STATUSES as readonly string[]).includes(batch.status)) {
-    throw new HttpError(409, "This batch is not accepting new orders.");
+  if (batch.status !== "Open") {
+    throw new HttpError(400, "This batch is not open for orders.");
+  }
+  if (startOfUtcDay(batch.harvestDate) < startOfUtcDay(now)) {
+    throw new HttpError(400, "The harvest date for this batch has passed.");
   }
   return batch;
 }
@@ -213,7 +221,20 @@ export function serializeOrder(order: OrderLean) {
  * decremented or reserved here; stock is only decremented after a
  * successful server-to-server payment validation (payment milestone).
  */
-export async function createBuyerOrder(userId: string, input: BuyerOrderInput) {
+export interface CreateOrderOptions {
+  /**
+   * Extra feature: allow a stock-out preorder that joins the FIFO queue.
+   * Disabled by default so the PDF behavior (Sold Out) applies unless the
+   * deployment explicitly turns it on.
+   */
+  allowStockOutPreorder?: boolean;
+}
+
+export async function createBuyerOrder(
+  userId: string,
+  input: BuyerOrderInput,
+  options: CreateOrderOptions = {},
+) {
   if (!mongoose.Types.ObjectId.isValid(input.batchId)) {
     throw new HttpError(404, "Harvest batch not found.");
   }
@@ -221,10 +242,17 @@ export async function createBuyerOrder(userId: string, input: BuyerOrderInput) {
   const batch = (await BatchModel.findById(input.batchId).lean()) as BatchLean | null;
   const validBatch = validateBatchForOrder(batch);
 
+  const allowStockOutPreorder = options.allowStockOutPreorder ?? env.enableStockOutPreorder;
+  const isStockOut = validBatch.availableKg <= 0;
+  if (isStockOut && !allowStockOutPreorder) {
+    // PDF: a sold-out batch cannot be ordered.
+    throw new HttpError(400, "This batch is sold out.");
+  }
+
   // The server decides the order type from the persisted stock state only:
   // any available stock is a Normal Order, a stock-out batch queues a
   // Preorder for future incoming stock. Clients never choose or override it.
-  const isPreorder = validBatch.availableKg <= 0;
+  const isPreorder = isStockOut;
   if (isPreorder) {
     validatePreorderQuantity(validBatch, input.quantityKg);
   } else {
@@ -331,16 +359,16 @@ export async function getBuyerOrderStats(userId: string) {
         _id: null,
         totalOrders: { $sum: 1 },
         activeOrders: {
-          $sum: { $cond: [{ $in: ["$status", ["pending_payment", "paid"]] }, 1, 0] },
+          $sum: { $cond: [{ $in: ["$status", ["pending_payment", "paid", "dispatched"]] }, 1, 0] },
         },
         pendingOrders: { $sum: { $cond: [{ $eq: ["$status", "pending_payment"] }, 1, 0] } },
-        paidOrders: { $sum: { $cond: [{ $eq: ["$status", "paid"] }, 1, 0] } },
+        paidOrders: { $sum: { $cond: [{ $in: ["$status", PAID_ORDER_STATUSES] }, 1, 0] } },
         cancelledOrders: { $sum: { $cond: [{ $eq: ["$status", "cancelled"] }, 1, 0] } },
         refundPendingOrders: {
           $sum: { $cond: [{ $eq: ["$status", "refund_pending"] }, 1, 0] },
         },
         totalPaidAmount: {
-          $sum: { $cond: [{ $eq: ["$status", "paid"] }, "$totalAmount", 0] },
+          $sum: { $cond: [{ $in: ["$status", PAID_ORDER_STATUSES] }, "$totalAmount", 0] },
         },
       },
     },

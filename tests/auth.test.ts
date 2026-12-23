@@ -6,7 +6,7 @@ import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 
 import { userAdditionalFields, validatePasswordComplexity } from "../src/config/auth.js";
 import { createVerifyToken } from "../src/common/middleware/auth.js";
-import { verifyAdmin, verifyOperator, verifyUser } from "../src/common/middleware/roles.js";
+import { verifyAdmin, verifyBuyer, verifyOperator, verifyUser } from "../src/common/middleware/roles.js";
 import { UserModel } from "../src/modules/users/user.model.js";
 import { pickAllowedProfileUpdates, setUserRole } from "../src/modules/users/user.service.js";
 import type { AuthenticatedUser } from "../src/modules/users/user.types.js";
@@ -88,6 +88,9 @@ async function setupAuthTestApp() {
     res.status(200).json({ success: true });
   });
   testApp.get("/admin", verifyToken, verifyAdmin, (_req, res) => {
+    res.status(200).json({ success: true });
+  });
+  testApp.get("/buyer", verifyToken, verifyBuyer, (_req, res) => {
     res.status(200).json({ success: true });
   });
 
@@ -223,6 +226,31 @@ test("verified operator and admin pass their respective guards", async () => {
       })).status,
       200,
     );
+  } finally {
+    await ctx.close();
+  }
+});
+
+test("only buyers pass the order guard", async () => {
+  const ctx = await setupAuthTestApp();
+  try {
+    const buyerToken = await ctx.signToken("user-1");
+    assert.equal(
+      (await fetch(`${ctx.baseUrl}/buyer`, {
+        headers: { Authorization: `Bearer ${buyerToken}` },
+      })).status,
+      200,
+    );
+
+    for (const subject of ["operator-1", "admin-1"]) {
+      const token = await ctx.signToken(subject);
+      const response = await fetch(`${ctx.baseUrl}/buyer`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(response.status, 403);
+      const body = (await response.json()) as { message?: string };
+      assert.match(body.message ?? "", /Only buyers can place orders/);
+    }
   } finally {
     await ctx.close();
   }

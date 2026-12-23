@@ -2,7 +2,7 @@ import mongoose from "mongoose";
 
 import { BatchModel } from "../batches/batch.model.js";
 import { CropModel } from "../crops/crop.model.js";
-import { OrderModel } from "../orders/order.model.js";
+import { OrderModel, PAID_ORDER_STATUSES } from "../orders/order.model.js";
 import { serializeOrder } from "../orders/order.service.js";
 import { PaymentModel } from "../payments/payment.model.js";
 import { serializePayment } from "../payments/payment.service.js";
@@ -80,7 +80,7 @@ export async function getAdminStats(now: Date = new Date()) {
         $group: {
           _id: null,
           totalOrders: { $sum: 1 },
-          paidOrders: { $sum: { $cond: [{ $eq: ["$status", "paid"] }, 1, 0] } },
+          paidOrders: { $sum: { $cond: [{ $in: ["$status", PAID_ORDER_STATUSES] }, 1, 0] } },
         },
       },
     ]),
@@ -89,7 +89,7 @@ export async function getAdminStats(now: Date = new Date()) {
       { $group: { _id: null, validRevenue: { $sum: "$amount" }, validCount: { $sum: 1 } } },
     ]),
     OrderModel.aggregate([
-      { $match: { status: "paid" } },
+      { $match: { status: { $in: PAID_ORDER_STATUSES } } },
       { $group: { _id: null, paidRevenue: { $sum: "$totalAmount" } } },
     ]),
   ]);

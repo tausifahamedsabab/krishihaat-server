@@ -397,6 +397,47 @@ test("listBatchOrders exposes stored order type and preorder allocation state", 
   }
 });
 
+test("dispatching and delivering a batch moves its confirmed orders along", async () => {
+  const originalFindOne = BatchModel.findOne;
+  const originalFindOneAndUpdate = BatchModel.findOneAndUpdate;
+  const originalOrderUpdateMany = OrderModel.updateMany;
+  const updates: { filter: Record<string, unknown>; update: Record<string, unknown> }[] = [];
+
+  (BatchModel as unknown as { findOne: unknown }).findOne = () => ({
+    lean: async () => fakeBatch({ status: "Open" }),
+  });
+  (BatchModel as unknown as { findOneAndUpdate: unknown }).findOneAndUpdate = () =>
+    chain(fakeBatch({ status: "Dispatched" }));
+  (OrderModel as unknown as { updateMany: unknown }).updateMany = async (
+    filter: Record<string, unknown>,
+    update: Record<string, unknown>,
+  ) => {
+    updates.push({ filter, update });
+    return { modifiedCount: 1 };
+  };
+
+  try {
+    await transitionBatchStatus(BATCH_ID, "Dispatched", OPERATOR_ID);
+    assert.equal(String(updates[0].filter.batch), BATCH_ID);
+    assert.equal(updates[0].filter.status, "paid");
+    assert.deepEqual(updates[0].update, { $set: { status: "dispatched" } });
+
+    (BatchModel as unknown as { findOne: unknown }).findOne = () => ({
+      lean: async () => fakeBatch({ status: "Dispatched" }),
+    });
+    (BatchModel as unknown as { findOneAndUpdate: unknown }).findOneAndUpdate = () =>
+      chain(fakeBatch({ status: "Delivered" }));
+
+    await transitionBatchStatus(BATCH_ID, "Delivered", OPERATOR_ID);
+    assert.equal(updates[1].filter.status, "dispatched");
+    assert.deepEqual(updates[1].update, { $set: { status: "delivered" } });
+  } finally {
+    BatchModel.findOne = originalFindOne;
+    BatchModel.findOneAndUpdate = originalFindOneAndUpdate;
+    OrderModel.updateMany = originalOrderUpdateMany;
+  }
+});
+
 test("getOperatorStats aggregates batch and order counts", async () => {
   const originalAggregate = BatchModel.aggregate;
   const originalFind = BatchModel.find;

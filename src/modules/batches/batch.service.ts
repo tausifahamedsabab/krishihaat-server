@@ -3,7 +3,7 @@ import mongoose, { Types } from "mongoose";
 import { HttpError } from "../../common/http-error.js";
 import { CropModel } from "../crops/crop.model.js";
 import { escapeRegExp } from "../crops/crop.service.js";
-import { OrderModel, type OrderType, type PreorderState } from "../orders/order.model.js";
+import { OrderModel, PAID_ORDER_STATUSES, type OrderType, type PreorderState } from "../orders/order.model.js";
 import { processPreorderAllocations } from "../orders/preorder.service.js";
 import { PaymentModel } from "../payments/payment.model.js";
 import type { UserRole } from "../users/user.types.js";
@@ -474,7 +474,7 @@ export async function deleteOwnBatch(operatorId: string, batchId: string): Promi
 
   const blockingOrder = await OrderModel.exists({
     batch: batch._id,
-    status: { $in: ["pending_payment", "paid"] },
+    status: { $in: ["pending_payment", ...PAID_ORDER_STATUSES] },
   });
   if (blockingOrder) {
     throw new HttpError(409, "Batches with pending or paid orders cannot be deleted.");
@@ -562,6 +562,17 @@ export async function transitionBatchStatus(
 
   if (targetStatus === "Cancelled") {
     await handleBatchCancellationEffects(updated._id);
+  } else if (targetStatus === "Dispatched") {
+    // PDF batch status table: every confirmed order follows the batch.
+    await OrderModel.updateMany(
+      { batch: updated._id, status: "paid" },
+      { $set: { status: "dispatched" } },
+    );
+  } else if (targetStatus === "Delivered") {
+    await OrderModel.updateMany(
+      { batch: updated._id, status: "dispatched" },
+      { $set: { status: "delivered" } },
+    );
   }
 
   return serializeBatch(updated);
@@ -612,8 +623,8 @@ export async function listBatchOrders(
           totalOrders: { $sum: 1 },
           totalQuantityKg: { $sum: "$quantityKg" },
           pendingOrders: { $sum: { $cond: [{ $eq: ["$status", "pending_payment"] }, 1, 0] } },
-          paidOrders: { $sum: { $cond: [{ $eq: ["$status", "paid"] }, 1, 0] } },
-          paidRevenue: { $sum: { $cond: [{ $eq: ["$status", "paid"] }, "$totalAmount", 0] } },
+          paidOrders: { $sum: { $cond: [{ $in: ["$status", PAID_ORDER_STATUSES] }, 1, 0] } },
+          paidRevenue: { $sum: { $cond: [{ $in: ["$status", PAID_ORDER_STATUSES] }, "$totalAmount", 0] } },
         },
       },
     ]),
@@ -718,7 +729,7 @@ export async function getOperatorStats(operatorId: string) {
         _id: null,
         totalOrders: { $sum: 1 },
         pendingOrders: { $sum: { $cond: [{ $eq: ["$status", "pending_payment"] }, 1, 0] } },
-        paidRevenue: { $sum: { $cond: [{ $eq: ["$status", "paid"] }, "$totalAmount", 0] } },
+        paidRevenue: { $sum: { $cond: [{ $in: ["$status", PAID_ORDER_STATUSES] }, "$totalAmount", 0] } },
       },
     },
   ]);
@@ -885,8 +896,8 @@ async function getOrderSummariesByBatchId(batchIds: Types.ObjectId[]) {
         _id: "$batch",
         totalOrders: { $sum: 1 },
         pendingOrders: { $sum: { $cond: [{ $eq: ["$status", "pending_payment"] }, 1, 0] } },
-        paidOrders: { $sum: { $cond: [{ $eq: ["$status", "paid"] }, 1, 0] } },
-        paidRevenue: { $sum: { $cond: [{ $eq: ["$status", "paid"] }, "$totalAmount", 0] } },
+        paidOrders: { $sum: { $cond: [{ $in: ["$status", PAID_ORDER_STATUSES] }, 1, 0] } },
+        paidRevenue: { $sum: { $cond: [{ $in: ["$status", PAID_ORDER_STATUSES] }, "$totalAmount", 0] } },
       },
     },
   ])) as BatchOrderSummaryRow[];

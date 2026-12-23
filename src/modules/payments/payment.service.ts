@@ -1,7 +1,7 @@
 import mongoose, { Types } from "mongoose";
 
 import { HttpError } from "../../common/http-error.js";
-import { BATCH_ORDERABLE_STATUSES, BatchModel } from "../batches/batch.model.js";
+import { BatchModel } from "../batches/batch.model.js";
 import { OrderModel } from "../orders/order.model.js";
 import { processPreorderAllocations } from "../orders/preorder.service.js";
 import { UserModel, type UserLeanDocument } from "../users/user.model.js";
@@ -388,7 +388,8 @@ async function attemptStockAndFinalize(
   const updatedBatch = (await BatchModel.findOneAndUpdate(
     {
       _id: order.batch,
-      status: { $in: BATCH_ORDERABLE_STATUSES },
+      // PDF Challenge 4 uses status: 'open' for the atomic stock update.
+      status: "Open",
       availableKg: { $gte: order.quantityKg },
     },
     { $inc: { availableKg: -order.quantityKg } },
