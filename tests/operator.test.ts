@@ -12,6 +12,7 @@ import {
   deleteOwnBatch,
   getOperatorStats,
   getOwnBatch,
+  listAdminBatches,
   listBatchOrders,
   parseCreateBatchInput,
   serializeBatch,
@@ -792,5 +793,235 @@ test("quantity edits are guarded against concurrent stock changes", async () => 
     assert.equal(world.getFilter()?.availableKg, 800);
   } finally {
     world.restore();
+  }
+});
+
+// --- Phase 5B regression tests: current-schema reference fields -------------
+// These capture the actual aggregation pipelines / find filters the service
+// sends, so the legacy `batch`/`order` field regressions cannot reappear
+// behind wholesale aggregate mocks.
+
+test("getOperatorStats matches orders by batchId (current schema)", async () => {
+  const originalBatchAggregate = BatchModel.aggregate;
+  const originalBatchFind = BatchModel.find;
+  const originalOrderAggregate = OrderModel.aggregate;
+  let capturedPipeline: Array<Record<string, unknown>> = [];
+
+  (BatchModel as unknown as { aggregate: unknown }).aggregate = async () => [
+    { totalBatches: 1, openBatches: 1, soldOutBatches: 0, dispatchedBatches: 0, deliveredBatches: 0, cancelledBatches: 0 },
+  ];
+  (BatchModel as unknown as { find: unknown }).find = () => chain([fakeBatch()]);
+  (OrderModel as unknown as { aggregate: unknown }).aggregate = async (pipeline: Array<Record<string, unknown>>) => {
+    capturedPipeline = pipeline;
+    return [{ totalOrders: 4, pendingOrders: 1, totalKgSold: 90, paidRevenue: 10800 }];
+  };
+
+  try {
+    const stats = await getOperatorStats(OPERATOR_ID);
+    const match = capturedPipeline[0]?.$match as Record<string, unknown>;
+    assert.equal("batch" in match, false, "must not match the legacy batch field");
+    const batchIdClause = match.batchId as { $in: unknown[] };
+    assert.equal(String(batchIdClause.$in[0]), BATCH_ID);
+    assert.equal(stats.totalOrders, 4);
+    assert.equal(stats.totalKgSold, 90);
+    assert.equal(stats.paidRevenue, 10800);
+  } finally {
+    BatchModel.aggregate = originalBatchAggregate;
+    BatchModel.find = originalBatchFind;
+    OrderModel.aggregate = originalOrderAggregate;
+  }
+});
+
+test("getOperatorStats with no orders returns the zeroed shape", async () => {
+  const originalBatchAggregate = BatchModel.aggregate;
+  const originalBatchFind = BatchModel.find;
+  const originalOrderAggregate = OrderModel.aggregate;
+
+  (BatchModel as unknown as { aggregate: unknown }).aggregate = async () => [];
+  (BatchModel as unknown as { find: unknown }).find = () => chain([]);
+  (OrderModel as unknown as { aggregate: unknown }).aggregate = async () => [];
+
+  try {
+    const stats = await getOperatorStats(OPERATOR_ID);
+    assert.equal(stats.totalOrders, 0);
+    assert.equal(stats.totalKgSold, 0);
+    assert.equal(stats.paidRevenue, 0);
+    assert.equal(stats.validatedRevenue, 0);
+  } finally {
+    BatchModel.aggregate = originalBatchAggregate;
+    BatchModel.find = originalBatchFind;
+    OrderModel.aggregate = originalOrderAggregate;
+  }
+});
+
+test("admin batch order summaries match and group by batchId, associating orders correctly", async () => {
+  const originalBatchFind = BatchModel.find;
+  const originalBatchCount = BatchModel.countDocuments;
+  const originalOrderAggregate = OrderModel.aggregate;
+  const otherBatchId = "507f1f77bcf86cd799439044";
+  let capturedPipeline: Array<Record<string, unknown>> = [];
+
+  (BatchModel as unknown as { find: unknown }).find = () => chain([fakeBatch(), fakeBatch({ _id: new mongoose.Types.ObjectId(otherBatchId), title: "Other Lot" })]);
+  (BatchModel as unknown as { countDocuments: unknown }).countDocuments = async () => 2;
+  (OrderModel as unknown as { aggregate: unknown }).aggregate = async (pipeline: Array<Record<string, unknown>>) => {
+    capturedPipeline = pipeline;
+    return [
+      { _id: new mongoose.Types.ObjectId(BATCH_ID), totalOrders: 3, pendingOrders: 1, paidOrders: 2, paidRevenue: 2500 },
+      { _id: new mongoose.Types.ObjectId(otherBatchId), totalOrders: 1, pendingOrders: 0, paidOrders: 1, paidRevenue: 700 },
+    ];
+  };
+
+  try {
+    const result = await listAdminBatches({ page: 1, limit: 10 });
+    const match = capturedPipeline[0]?.$match as Record<string, unknown>;
+    assert.equal("batch" in match, false, "must not match the legacy batch field");
+    assert.ok(match.batchId, "must match by batchId");
+    const group = capturedPipeline[1]?.$group as Record<string, unknown>;
+    assert.equal(group._id, "$batchId");
+
+    const byId = new Map(result.data.map((b) => [b.id, b.orderSummary]));
+    assert.deepEqual(byId.get(BATCH_ID), { totalOrders: 3, pendingOrders: 1, paidOrders: 2, paidRevenue: 2500 });
+    assert.deepEqual(byId.get(otherBatchId), { totalOrders: 1, pendingOrders: 0, paidOrders: 1, paidRevenue: 700 });
+  } finally {
+    BatchModel.find = originalBatchFind;
+    BatchModel.countDocuments = originalBatchCount;
+    OrderModel.aggregate = originalOrderAggregate;
+  }
+});
+
+test("listBatchOrders looks up payments by orderId and associates each payment with its own order", async () => {
+  const originalFindOne = BatchModel.findOne;
+  const originalFind = OrderModel.find;
+  const originalCount = OrderModel.countDocuments;
+  const originalAggregate = OrderModel.aggregate;
+  const originalPaymentFind = PaymentModel.find;
+
+  const orderA = "507f1f77bcf86cd799439055";
+  const orderB = "507f1f77bcf86cd799439056";
+  let capturedPaymentFilter: Record<string, unknown> = {};
+
+  (BatchModel as unknown as { findOne: unknown }).findOne = () => chain(fakeBatch());
+  (OrderModel as unknown as { countDocuments: unknown }).countDocuments = async () => 2;
+  (OrderModel as unknown as { find: unknown }).find = () =>
+    chain([
+      {
+        _id: new mongoose.Types.ObjectId(orderA),
+        batchId: new mongoose.Types.ObjectId(BATCH_ID),
+        user: new mongoose.Types.ObjectId("507f1f77bcf86cd799439066"),
+        quantityKg: 10,
+        pricePerKg: 120,
+        deliveryCharge: 60,
+        totalAmount: 1260,
+        status: "confirmed",
+        paymentStatus: "paid",
+        orderType: "normal",
+        buyerName: "Buyer A",
+        buyerEmail: "a@example.com",
+        buyerPhone: "01111111111",
+        deliveryAddress: "House A",
+        deliveryDistrict: "Dhaka",
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+      {
+        _id: new mongoose.Types.ObjectId(orderB),
+        batchId: new mongoose.Types.ObjectId(BATCH_ID),
+        user: new mongoose.Types.ObjectId("507f1f77bcf86cd799439067"),
+        quantityKg: 5,
+        pricePerKg: 120,
+        deliveryCharge: 60,
+        totalAmount: 660,
+        status: "pending",
+        paymentStatus: "unpaid",
+        orderType: "normal",
+        buyerName: "Buyer B",
+        buyerEmail: "b@example.com",
+        buyerPhone: "01222222222",
+        deliveryAddress: "House B",
+        deliveryDistrict: "Dhaka",
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    ]);
+  (OrderModel as unknown as { aggregate: unknown }).aggregate = async () => [
+    { totalOrders: 2, totalQuantityKg: 15, pendingOrders: 1, paidOrders: 1, paidRevenue: 1260 },
+  ];
+  (PaymentModel as unknown as { find: unknown }).find = (filter: Record<string, unknown>) => {
+    capturedPaymentFilter = filter;
+    return chain([
+      {
+        _id: new mongoose.Types.ObjectId("507f1f77bcf86cd799439077"),
+        orderId: new mongoose.Types.ObjectId(orderA),
+        tranId: "KH-TEST-A",
+        amount: 1260,
+        currency: "BDT",
+        status: "VALID",
+      },
+      {
+        _id: new mongoose.Types.ObjectId("507f1f77bcf86cd799439078"),
+        orderId: new mongoose.Types.ObjectId(orderB),
+        tranId: "KH-TEST-B",
+        amount: 660,
+        currency: "BDT",
+        status: "initiated",
+      },
+    ]);
+  };
+
+  try {
+    const result = await listBatchOrders(OPERATOR_ID, BATCH_ID, { page: 1, limit: 10 });
+
+    assert.equal("order" in capturedPaymentFilter, false, "must not query the legacy order field");
+    const orderIdClause = capturedPaymentFilter.orderId as { $in: unknown[] };
+    assert.deepEqual(orderIdClause.$in.map(String).sort(), [orderA, orderB].sort());
+
+    const byId = new Map(result.data.map((o) => [o.id, o]));
+    assert.equal(byId.get(orderA)?.paymentStatus, "VALID");
+    assert.equal(byId.get(orderA)?.paymentTranId, "KH-TEST-A");
+    assert.equal(byId.get(orderB)?.paymentStatus, "initiated");
+    assert.equal(byId.get(orderB)?.paymentTranId, "KH-TEST-B");
+  } finally {
+    BatchModel.findOne = originalFindOne;
+    OrderModel.find = originalFind;
+    OrderModel.countDocuments = originalCount;
+    OrderModel.aggregate = originalAggregate;
+    PaymentModel.find = originalPaymentFind;
+  }
+});
+
+test("listBatchOrders with no orders returns the empty shape and skips the payment lookup", async () => {
+  const originalFindOne = BatchModel.findOne;
+  const originalFind = OrderModel.find;
+  const originalCount = OrderModel.countDocuments;
+  const originalAggregate = OrderModel.aggregate;
+  const originalPaymentFind = PaymentModel.find;
+  let paymentFindCalled = false;
+
+  (BatchModel as unknown as { findOne: unknown }).findOne = () => chain(fakeBatch());
+  (OrderModel as unknown as { countDocuments: unknown }).countDocuments = async () => 0;
+  (OrderModel as unknown as { find: unknown }).find = () => chain([]);
+  (OrderModel as unknown as { aggregate: unknown }).aggregate = async () => [];
+  (PaymentModel as unknown as { find: unknown }).find = () => {
+    paymentFindCalled = true;
+    return chain([]);
+  };
+
+  try {
+    const result = await listBatchOrders(OPERATOR_ID, BATCH_ID, { page: 1, limit: 10 });
+    assert.equal(result.data.length, 0);
+    assert.deepEqual(result.summary, {
+      totalOrders: 0,
+      totalQuantityKg: 0,
+      pendingOrders: 0,
+      paidOrders: 0,
+      paidRevenue: 0,
+    });
+    assert.equal(paymentFindCalled, false);
+  } finally {
+    BatchModel.findOne = originalFindOne;
+    OrderModel.find = originalFind;
+    OrderModel.countDocuments = originalCount;
+    OrderModel.aggregate = originalAggregate;
+    PaymentModel.find = originalPaymentFind;
   }
 });

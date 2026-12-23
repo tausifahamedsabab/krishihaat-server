@@ -630,17 +630,17 @@ export async function listBatchOrders(
   const orderIds = (orders as unknown as OperatorOrderLean[]).map((order) => order._id);
   const payments =
     orderIds.length > 0
-      ? ((await PaymentModel.find({ order: { $in: orderIds } })
-          .select("order tranId amount currency status")
+      ? ((await PaymentModel.find({ orderId: { $in: orderIds } })
+          .select("orderId tranId amount currency status")
           .lean()) as unknown as {
-          order: Types.ObjectId;
+          orderId: Types.ObjectId;
           tranId?: string | null;
           amount: number;
           currency: string;
           status: string;
         }[])
       : [];
-  const paymentByOrderId = new Map(payments.map((payment) => [String(payment.order), payment]));
+  const paymentByOrderId = new Map(payments.map((payment) => [String(payment.orderId), payment]));
 
   const summary = summaryRows[0] as
     | { totalOrders: number; totalQuantityKg: number; pendingOrders: number; paidOrders: number; paidRevenue: number }
@@ -722,7 +722,7 @@ export async function getOperatorStats(operatorId: string) {
     .lean()) as unknown as { _id: Types.ObjectId }[];
 
   const [orderStats] = await OrderModel.aggregate([
-    { $match: { batch: { $in: ownBatchIds.map((batch) => batch._id) } } },
+    { $match: { batchId: { $in: ownBatchIds.map((batch) => batch._id) } } },
     {
       $group: {
         _id: null,
@@ -903,10 +903,10 @@ async function getOrderSummariesByBatchId(batchIds: Types.ObjectId[]) {
   if (batchIds.length === 0) return new Map<string, BatchOrderSummaryRow>();
 
   const rows = (await OrderModel.aggregate([
-    { $match: { batch: { $in: batchIds } } },
+    { $match: { batchId: { $in: batchIds } } },
     {
       $group: {
-        _id: "$batch",
+        _id: "$batchId",
         totalOrders: { $sum: 1 },
         pendingOrders: { $sum: { $cond: [{ $eq: ["$status", "pending"] }, 1, 0] } },
         paidOrders: { $sum: { $cond: [{ $in: ["$status", PAID_ORDER_STATUSES] }, 1, 0] } },
