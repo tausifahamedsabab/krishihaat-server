@@ -160,6 +160,39 @@ In Google Cloud Console, for the OAuth client used by the backend:
 - Payment callbacks (`POST /api/payments/callback/*`) and Better Auth
   (`/api/auth/*`) run through the same function; no long-lived state is needed.
 
+## Legacy batch-enum migration (one-shot, manual approval required)
+
+Production batches seeded before the lowercase status rename still carry
+capitalized statuses (`Open`, `Dispatched`, `Delivered`, `Cancelled`) that the
+current API never matches. `scripts/migrate-legacy-batch-enums.ts` moves exactly
+the batches listed in the private Phase 1 rollback manifest (outside git) to
+the lowercase values. It is guarded, dry-run by default, and idempotent-safe:
+it refuses to run against any database other than `test`, refuses to write
+without `--apply --confirm-target=test`, aborts on any drift from the manifest,
+and rolls back already-modified groups if a write fails part-way. It never
+deletes documents and never touches orders, payments, users, crops, images or
+stock quantities.
+
+```bash
+# Dry-run only (read-only): shows planned counts, writes nothing.
+npm run migrate:legacy-batch-enums -- --manifest E:\krishihaat-private-backups\<phase-dir>\rollback-manifest.json
+
+# Apply (only after explicit approval and a fresh backup):
+npm run migrate:legacy-batch-enums -- --apply --confirm-target=test --manifest E:\krishihaat-private-backups\<phase-dir>\rollback-manifest.json
+```
+
+Required environment: `MONGODB_URI` (same variable the server uses; never
+printed). Omitting `--confirm-target=test` in apply mode aborts before any
+write, as does any count/ID/status drift from the manifest. Interpret the
+output as: per-group `from -> to (count)` lines, affected-document total, and
+either "Dry-run complete. No writes occurred." or a verified apply summary.
+A second apply run aborts in preflight ("already migrated") — that is the
+idempotency protection working, not an error to work around. To roll back a
+completed migration, apply the guarded inverse updates from the manifest
+(`status` back to the capitalized value, filtered by the same IDs), as
+documented in the script header. **Manual approval is required before any
+`--apply` run; this script never runs automatically at deployment or startup.**
+
 ## Smoke checks after deploying
 
 - `GET https://<api>/api/health` and `/api/health/ready`.
