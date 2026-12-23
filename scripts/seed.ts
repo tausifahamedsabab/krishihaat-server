@@ -27,6 +27,7 @@ async function ensureSeedUser(seedUser: SeedUser) {
   const email = seedUser.email.toLowerCase();
 
   let existing = (await UserModel.findOne({ email }).lean()) as UserLeanDocument | null;
+  let created = false;
   if (!existing) {
     const auth = getAuth();
     const result = await auth.api.signUpEmail({
@@ -40,6 +41,7 @@ async function ensureSeedUser(seedUser: SeedUser) {
         farmName: seedUser.farmName,
       },
     });
+    created = true;
     existing = (await UserModel.findOne({ email }).lean()) as UserLeanDocument | null;
     if (!existing && result.user?.id) {
       existing = (await UserModel.findById(result.user.id).lean()) as UserLeanDocument | null;
@@ -54,7 +56,7 @@ async function ensureSeedUser(seedUser: SeedUser) {
     $set: { role: seedUser.role, isVerified: seedUser.isVerified, farmName: seedUser.farmName },
   });
 
-  return existing;
+  return { user: existing, created };
 }
 
 async function main(): Promise<void> {
@@ -67,10 +69,13 @@ async function main(): Promise<void> {
   initializeAuth();
 
   const cropIdByName = new Map<string, string>();
+  let cropsCreated = 0;
+  let cropsUpdated = 0;
   for (const crop of SEED_CROPS) {
     const nameLower = normalizeCropName(crop.name);
     // Idempotent reconciliation of the demo crop master: refresh presentation
     // fields only. Never changes the crop's _id/name or deletes anything.
+    const existing = await CropModel.exists({ nameLower });
     const saved = await CropModel.findOneAndUpdate(
       { nameLower },
       {
@@ -85,19 +90,27 @@ async function main(): Promise<void> {
       },
       { upsert: true, returnDocument: "after" },
     ).lean();
+    if (existing) cropsUpdated += 1;
+    else cropsCreated += 1;
     cropIdByName.set(crop.name, String(saved?._id));
   }
-  console.log(`Crops ready: ${cropIdByName.size}`);
+  console.log(`Crops: ${cropsCreated} created, ${cropsUpdated} updated (${cropIdByName.size} ready).`);
 
   const userIdByEmail = new Map<string, string>();
+  let usersCreated = 0;
   for (const seedUser of SEED_USERS) {
-    const user = await ensureSeedUser(seedUser);
+    const { user, created } = await ensureSeedUser(seedUser);
+    if (created) usersCreated += 1;
     userIdByEmail.set(seedUser.email.toLowerCase(), String(user._id));
   }
-  console.log(`Users ready: ${userIdByEmail.size} (demo password is in scripts/seed-data.ts — development only)`);
+  console.log(
+    `Users: ${usersCreated} created, ${userIdByEmail.size - usersCreated} already existed (demo password is in scripts/seed-data.ts - development only).`,
+  );
 
   const batchIdByTitle = new Map<string, string>();
   const batchSpecByTitle = new Map(SEED_BATCHES.map((spec) => [spec.title, spec] as const));
+  let batchesCreated = 0;
+  let batchesReconciled = 0;
 
   for (const spec of SEED_BATCHES) {
     const cropId = cropIdByName.get(spec.cropName);
@@ -118,6 +131,7 @@ async function main(): Promise<void> {
         { $set: { operator: operatorId, operatorName, operatorEmail: spec.operatorEmail, farmName, farmVerified: true, image: spec.image } },
       );
       batchIdByTitle.set(spec.title, String(existing._id));
+      batchesReconciled += 1;
       continue;
     }
 
@@ -143,8 +157,11 @@ async function main(): Promise<void> {
       operatorEmail: spec.operatorEmail,
     });
     batchIdByTitle.set(spec.title, String(created._id));
+    batchesCreated += 1;
   }
-  console.log(`Batches ready: ${batchIdByTitle.size}`);
+  console.log(
+    `Batches: ${batchesCreated} created, ${batchesReconciled} reconciled (${batchIdByTitle.size} ready).`,
+  );
 
   const buyerId = userIdByEmail.get("buyer@krishihaat.demo");
   if (!buyerId) {
@@ -152,9 +169,11 @@ async function main(): Promise<void> {
   }
 
   let createdOrders = 0;
+  let skippedOrders = 0;
   for (const paidOrder of SEED_PAID_ORDERS) {
     const existingPayment = await PaymentModel.findOne({ tranId: paidOrder.tranId }).lean();
     if (existingPayment) {
+      skippedOrders += 1;
       continue;
     }
 
@@ -207,8 +226,12 @@ async function main(): Promise<void> {
     createdOrders += 1;
   }
 
-  console.log(`Seed complete. Paid orders created this run: ${createdOrders}.`);
-  console.log("Demo logins (development only): buyer@krishihaat.demo / operator1@krishihaat.demo / operator2@krishihaat.demo — password in scripts/seed-data.ts");
+  console.log(
+    `Seed complete. Paid orders created this run: ${createdOrders}, already present: ${skippedOrders}.`,
+  );
+  console.log(
+    "Demo logins (development only): admin@krishihaat.demo / operator1@krishihaat.demo / operator-pending@krishihaat.demo / buyer@krishihaat.demo - password in scripts/seed-data.ts",
+  );
   process.exit(0);
 }
 

@@ -61,6 +61,15 @@ copy .env.example .env        # Windows cmd
 | `PORT` | No | `5000` | Port the API listens on |
 | `NODE_ENV` | No | `development` | `development` \| `test` \| `production` |
 | `CLIENT_URL` | No | `http://localhost:3000` | Public URL of the web client, used for CORS and Better Auth trusted origins |
+| `AUTH_COOKIE_SAME_SITE` | No | `lax` | `lax` \| `none` \| `strict`; use `none` (https) for cross-site deployments |
+| `CRON_SECRET` | No | — | Bearer secret Vercel Cron sends to `/api/cron/preorder-expiry` (endpoint returns 503 without it) |
+| `MAINTENANCE_MODE` | No | `false` | When `true`, public API routes return 503 (health stays up; admins can bypass) |
+| `ENABLE_STOCK_OUT_PREORDER` | No | `false` | Extra feature: stock-out preorder queue; off keeps the PDF "Sold Out" behavior |
+| `ALLOW_PROD_SEED` | No | — | Only for `npm run seed`; refuses production unless set to `true` locally |
+
+Vercel Cron calls `/api/cron/preorder-expiry` once a day (Hobby plan limit, see
+`vercel.json`). The expiry sweep only releases expired stock-out preorder
+allocations, so it is an extra feature and never required for a PDF flow.
 
 Security notes:
 

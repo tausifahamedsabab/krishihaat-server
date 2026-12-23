@@ -9,11 +9,10 @@
     }
   },
   "rewrites": [{ "source": "/(.*)", "destination": "/api" }],
-  "schedules": {
-    "preorder-expiry": {
-      "schedule": "*/15 * * * *",
+  "crons": [
+    {
       "path": "/api/cron/preorder-expiry",
-      "requestMethod": "GET"
+      "schedule": "0 2 * * *"
     }
-  }
+  ]
 }

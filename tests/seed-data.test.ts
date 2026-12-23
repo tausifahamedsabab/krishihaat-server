@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import {
@@ -7,6 +8,16 @@ import {
   SEED_PAID_ORDERS,
   SEED_USERS,
 } from "../scripts/seed-data.js";
+
+test("seed script is idempotent and never drops or deletes collections", () => {
+  const source = readFileSync(new URL("../scripts/seed.ts", import.meta.url), "utf8");
+  // Upserts and existence checks key the reseed; destructive operations would
+  // break the "safe to run twice" requirement.
+  assert.equal(/\.drop(Database|Collection)?\s*\(/.test(source), false, "seed must not drop");
+  assert.equal(/deleteMany\s*\(/.test(source), false, "seed must not bulk-delete");
+  assert.ok(source.includes("upsert: true"));
+  assert.ok(source.includes("Seed complete."));
+});
 
 test("seed data meets assignment minimums", () => {
   assert.ok(SEED_CROPS.length >= 8);
