@@ -2,7 +2,7 @@ import type { NextFunction, Request, Response } from "express";
 
 import { HttpError } from "../../common/http-error.js";
 import {
-  createBuyerOrder,
+  createBuyerOrderAndStartPayment,
   getBuyerOrderById,
   listBuyerOrders,
   parseBuyerOrderInput,
@@ -18,12 +18,15 @@ export async function createOrder(req: Request, res: Response, next: NextFunctio
     if (!req.user) throw new HttpError(401, "Unauthorized");
 
     const input = parseBuyerOrderInput(asRecord(req.body));
-    const order = await createBuyerOrder(req.user.id, input);
+    const { order, payment } = await createBuyerOrderAndStartPayment(req.user.id, input);
 
     res.status(201).json({
       success: true,
-      message: "Pre-order created. Payment is pending.",
+      message: payment
+        ? "Order created. Redirecting to the SSLCommerz checkout."
+        : "Preorder queued. Payment opens once stock is allocated.",
       data: order,
+      payment,
     });
   } catch (error) {
     next(error);

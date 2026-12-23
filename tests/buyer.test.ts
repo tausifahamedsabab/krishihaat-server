@@ -9,6 +9,7 @@ import { PaymentModel } from "../src/modules/payments/payment.model.js";
 import {
   calculateOrderAmounts,
   createBuyerOrder,
+  createBuyerOrderAndStartPayment,
   getBuyerOrderById,
   getBuyerOrderStats,
   listBuyerOrders,
@@ -17,7 +18,9 @@ import {
   validateBatchForOrder,
   validateOrderQuantity,
 } from "../src/modules/orders/order.service.js";
+import { HttpError } from "../src/common/http-error.js";
 import { listBuyerPayments } from "../src/modules/payments/payment.service.js";
+import type { SslCommerzConfig } from "../src/modules/payments/sslcommerz.service.js";
 import { createPreorderExpiryCronHandler } from "../src/modules/orders/preorder-expiry.cron.js";
 import {
   processExpiredPreorderAllocations,
@@ -380,6 +383,198 @@ test("createBuyerOrder rejects an unknown batch id format with 404", async () =>
     createBuyerOrder(USER_ID, { ...validInput, batchId: "not-an-id" }),
     /not found/,
   );
+});
+
+const sslConfig: SslCommerzConfig = {
+  storeId: "teststore",
+  storePassword: "testpass",
+  isLive: false,
+  successUrl: "http://localhost:5000/api/payments/callback/success",
+  failUrl: "http://localhost:5000/api/payments/callback/fail",
+  cancelUrl: "http://localhost:5000/api/payments/callback/cancel",
+  ipnUrl: "http://localhost:5000/api/payments/callback/ipn",
+};
+
+function stubOrderWithPayment(options: { availableKg?: number } = {}) {
+  const originals = {
+    batchFindById: BatchModel.findById,
+    userFindById: UserModel.findById,
+    orderCreate: OrderModel.create,
+    orderFindOne: OrderModel.findOne,
+    orderFindOneAndUpdate: OrderModel.findOneAndUpdate,
+    paymentCreate: PaymentModel.create,
+    paymentFindOneAndUpdate: PaymentModel.findOneAndUpdate,
+  };
+  const orderId = new mongoose.Types.ObjectId();
+  const createdOrders: Record<string, unknown>[] = [];
+  const createdPayments: Record<string, unknown>[] = [];
+  const paymentUpdates: Array<{ filter: Record<string, unknown>; update: Record<string, unknown> }> = [];
+
+  (BatchModel as unknown as { findById: unknown }).findById = () => ({
+    lean: async () => fakeBatch({ availableKg: options.availableKg ?? 840 }),
+  });
+  (UserModel as unknown as { findById: unknown }).findById = () => ({
+    select: () => ({
+      lean: async () => ({
+        _id: new mongoose.Types.ObjectId(USER_ID),
+        name: "Buyer One",
+        email: "buyer@example.com",
+        phone: "0123456789",
+      }),
+    }),
+  });
+  (OrderModel as unknown as { create: unknown }).create = async (doc: Record<string, unknown>) => {
+    createdOrders.push(doc);
+    return {
+      toObject: () => ({
+        _id: orderId,
+        ...doc,
+        user: new mongoose.Types.ObjectId(USER_ID),
+        batchId: new mongoose.Types.ObjectId(BATCH_ID),
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }),
+    };
+  };
+  (OrderModel as unknown as { findOne: unknown }).findOne = () => ({
+    lean: async () => ({
+      _id: orderId,
+      batchId: new mongoose.Types.ObjectId(BATCH_ID),
+      totalAmount: 1260,
+      status: "pending",
+      buyerName: "Buyer One",
+      buyerPhone: "0123456789",
+      deliveryAddress: "House 1, Road 2, Banani",
+      deliveryDistrict: "Dhaka",
+      operatorEmail: "operator@example.com",
+      cropName: "Himsagar Mango",
+    }),
+  });
+  (OrderModel as unknown as { findOneAndUpdate: unknown }).findOneAndUpdate = () => ({
+    lean: async () => ({}),
+  });
+  (PaymentModel as unknown as { create: unknown }).create = async (doc: Record<string, unknown>) => {
+    createdPayments.push(doc);
+    return { _id: new mongoose.Types.ObjectId(), ...doc };
+  };
+  (PaymentModel as unknown as { findOneAndUpdate: unknown }).findOneAndUpdate = (
+    filter: Record<string, unknown>,
+    update: Record<string, unknown>,
+  ) => {
+    paymentUpdates.push({ filter, update });
+    return { lean: async () => ({}) };
+  };
+
+  return {
+    createdOrders,
+    createdPayments,
+    paymentUpdates,
+    restore() {
+      BatchModel.findById = originals.batchFindById;
+      UserModel.findById = originals.userFindById;
+      OrderModel.create = originals.orderCreate;
+      OrderModel.findOne = originals.orderFindOne;
+      OrderModel.findOneAndUpdate = originals.orderFindOneAndUpdate;
+      PaymentModel.create = originals.paymentCreate;
+      PaymentModel.findOneAndUpdate = originals.paymentFindOneAndUpdate;
+    },
+  };
+}
+
+function gatewayFetch(gatewayUrl = "https://sandbox.sslcommerz.com/pay-now") {
+  return (async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ status: "SUCCESS", GatewayPageURL: gatewayUrl }),
+  })) as unknown as typeof fetch;
+}
+
+test("createBuyerOrderAndStartPayment saves the order and returns the GatewayPageURL in one call", async () => {
+  const flow = stubOrderWithPayment();
+  try {
+    const result = await createBuyerOrderAndStartPayment(USER_ID, validInput, {
+      paymentDeps: { sslConfig, fetchImpl: gatewayFetch() },
+    });
+
+    assert.equal(result.order.status, "pending");
+    assert.equal(result.order.paymentStatus, "unpaid");
+    assert.equal(result.payment?.gatewayUrl, "https://sandbox.sslcommerz.com/pay-now");
+    assert.equal(flow.createdOrders.length, 1);
+    assert.equal(flow.createdPayments.length, 1);
+    assert.equal(flow.createdPayments[0].status, "initiated");
+    assert.equal(flow.createdPayments[0].amount, 1260);
+    assert.ok(flow.createdPayments[0].tranId);
+  } finally {
+    flow.restore();
+  }
+});
+
+test("createBuyerOrderAndStartPayment generates a unique tranId per order", async () => {
+  const tranIds: string[] = [];
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const flow = stubOrderWithPayment();
+    try {
+      await createBuyerOrderAndStartPayment(USER_ID, validInput, {
+        paymentDeps: { sslConfig, fetchImpl: gatewayFetch() },
+      });
+      tranIds.push(String(flow.createdPayments[0].tranId));
+    } finally {
+      flow.restore();
+    }
+  }
+
+  assert.equal(tranIds.length, 2);
+  assert.notEqual(tranIds[0], tranIds[1]);
+});
+
+test("createBuyerOrderAndStartPayment keeps the order retryable when the gateway fails", async () => {
+  const flow = stubOrderWithPayment();
+  try {
+    await assert.rejects(
+      createBuyerOrderAndStartPayment(USER_ID, validInput, {
+        paymentDeps: {
+          sslConfig,
+          fetchImpl: (async () => ({
+            ok: true,
+            status: 200,
+            json: async () => ({ status: "FAILED" }),
+          })) as unknown as typeof fetch,
+        },
+      }),
+      (error: unknown) =>
+        error instanceof HttpError &&
+        error.status === 502 &&
+        error.code === "ORDER_SAVED_PAYMENT_FAILED" &&
+        /retry the payment from My Orders/i.test(error.message),
+    );
+
+    // The order is kept so the buyer can retry from My Orders.
+    assert.equal(flow.createdOrders.length, 1);
+    // The failed gateway attempt is recorded as FAILED, never left initiated.
+    assert.equal(flow.createdPayments[0].status, "initiated");
+    assert.equal(
+      (flow.paymentUpdates.at(-1)?.update.$set as Record<string, unknown> | undefined)?.status,
+      "FAILED",
+    );
+  } finally {
+    flow.restore();
+  }
+});
+
+test("createBuyerOrderAndStartPayment leaves a queued preorder unpaid (no gateway session)", async () => {
+  const flow = stubOrderWithPayment({ availableKg: 0 });
+  try {
+    const result = await createBuyerOrderAndStartPayment(USER_ID, validInput, {
+      allowStockOutPreorder: true,
+      paymentDeps: { sslConfig, fetchImpl: gatewayFetch() },
+    });
+
+    assert.equal(result.order.preorderState, "queued");
+    assert.equal(result.payment, null);
+    assert.equal(flow.createdPayments.length, 0);
+  } finally {
+    flow.restore();
+  }
 });
 
 test("listBuyerOrders always scopes the query to the requesting user", async () => {

@@ -3,6 +3,10 @@ import mongoose, { Types } from "mongoose";
 import { HttpError } from "../../common/http-error.js";
 import { env } from "../../config/env.js";
 import { BatchModel, type BatchDocumentFields } from "../batches/batch.model.js";
+import {
+  initiatePaymentForOrder,
+  type PaymentProcessingDeps,
+} from "../payments/payment.service.js";
 import { UserModel } from "../users/user.model.js";
 import {
   ORDER_STATUSES,
@@ -321,6 +325,45 @@ export async function createBuyerOrder(
   });
 
   return serializeOrder(created.toObject() as OrderLean);
+}
+
+export interface CreateBuyerOrderWithPaymentOptions extends CreateOrderOptions {
+  /** Gateway/config injection used by tests (never by production callers). */
+  paymentDeps?: PaymentProcessingDeps;
+}
+
+/**
+ * PDF order flow: one request validates the order, saves it as
+ * pending/unpaid with a unique tranId, starts the SSLCommerz session and
+ * returns the GatewayPageURL for the client to redirect to immediately.
+ *
+ * A queued stock-out preorder (extra feature, flag-gated) has no payment to
+ * start yet. If the gateway session fails, the order is kept so the buyer can
+ * retry the payment from My Orders; the failed attempt is recorded as FAILED.
+ */
+export async function createBuyerOrderAndStartPayment(
+  userId: string,
+  input: BuyerOrderInput,
+  options: CreateBuyerOrderWithPaymentOptions = {},
+) {
+  const order = await createBuyerOrder(userId, input, options);
+
+  if (order.preorderState === "queued") {
+    return { order, payment: null };
+  }
+
+  try {
+    const payment = await initiatePaymentForOrder(userId, order.id, options.paymentDeps);
+    return { order, payment };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "Payment could not be started.";
+    const status = error instanceof HttpError ? error.status : 502;
+    throw new HttpError(
+      status,
+      `${reason} Your order was saved as pending - retry the payment from My Orders.`,
+      { code: "ORDER_SAVED_PAYMENT_FAILED", cause: error },
+    );
+  }
 }
 
 export function parsePagination(pageRaw: unknown, limitRaw: unknown, defaultLimit = 10) {
