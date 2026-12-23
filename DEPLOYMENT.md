@@ -221,6 +221,31 @@ On partial failure the script rolls back only the fields it added (guarded
 `$unset`); the legacy source fields remain untouched throughout, so rollback
 is also always possible manually from the verified backups.
 
+## Legacy orders/payments migration (one-shot, manual approval required)
+
+The 6 seeded orders/payments still use pre-alignment fields (`batch`,
+`order`, `gatewayValidationId`, statuses `paid`/`validated`).
+`scripts/migrate-legacy-orders-payments.ts` migrates exactly the
+manifest-listed records: payments `validated -> VALID` with additive
+`orderId`/`valId`/`batchId` copies, orders `paid -> confirmed` with additive
+`batchId`/`tranId`/`orderType="normal"`/`paymentStatus="paid"`. Snapshot
+fields and `cardType` are deliberately not fabricated. Dry-run by default;
+writes require `--apply --confirm-target=test`, explicit verified backup
+paths for both collections plus the Phase 1 rollback manifest, and a fresh
+`--rollback-out` path that the script writes **before** any document update.
+Preflight aborts on drift, conflicts, unknown statuses, duplicate tranIds,
+missing/multiple linked payments, or amount mismatches; partial failures roll
+back via guarded inverse updates (no MongoDB transactions are used or
+claimed). A second run plans zero writes.
+
+```bash
+# Dry-run only (read-only):
+npm run migrate:legacy-orders-payments -- --manifest <private>\rollback-manifest.json --orders-backup <private>\orders.json --payments-backup <private>\payments.json
+
+# Apply (only after explicit approval and verified backups):
+npm run migrate:legacy-orders-payments -- --apply --confirm-target=test --manifest <private>\rollback-manifest.json --orders-backup <private>\orders.json --payments-backup <private>\payments.json --rollback-out <private>\orders-payments-rollback.json
+```
+
 ## Smoke checks after deploying
 
 - `GET https://<api>/api/health` and `/api/health/ready`.
