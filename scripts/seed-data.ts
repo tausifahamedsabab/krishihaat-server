@@ -128,6 +128,25 @@ export const SEED_USERS: SeedUser[] = [
     role: "user",
     isVerified: false,
   },
+  {
+    name: "KrishiHaat Admin",
+    email: "admin@krishihaat.demo",
+    phone: "01700000010",
+    district: "Dhaka",
+    address: "Demo admin office, Dhaka",
+    role: "admin",
+    isVerified: true,
+  },
+  {
+    name: "Nabin Farmer Group",
+    email: "operator-pending@krishihaat.demo",
+    phone: "01700000011",
+    district: "Jashore",
+    address: "Demo office, Jashore",
+    farmName: "Nabin Farmers",
+    role: "operator",
+    isVerified: false,
+  },
 ];
 
 export interface SeedBatchSpec {

@@ -1,11 +1,32 @@
 # KrishiHaat Server
 
-Farm-to-Home Harvest Pre-Order Platform — API server.
+Farm-to-Home Harvest Pre-Order Platform — API server (Express + TypeScript + MongoDB).
+
+KrishiHaat connects verified Bangladeshi farmer groups with city buyers: operators publish harvest batches, buyers pre-order by the kilogram and pay through SSLCommerz, admins manage crops, verify operators and watch analytics.
+
+- **Live API:** `https://krishihaat-server-xi.vercel.app` *(intended production API)*
+- **Frontend:** `https://krishihaat.vercel.app` *(placeholder — replace with the deployed client URL)*
+- **Repositories:** [server](https://github.com/tausifahamedsabab/krishihaat-server) · [client](https://github.com/tausifahamedsabab/krishihaat-client)
+
+## Demo accounts
+
+Created by `npm run seed` (password for all: `Demo1234`).
+
+| Role | Email |
+|---|---|
+| Admin | `admin@krishihaat.demo` |
+| Operator (verified) | `operator1@krishihaat.demo` |
+| Operator (unverified) | `operator-pending@krishihaat.demo` |
+| User (buyer) | `buyer@krishihaat.demo` |
+
+## AI feature
+
+**KrishiHaat AI Assistant** — a Gemini-powered assistant in `src/modules/ai` that answers buyer/operator questions about harvests using live open-batch data from MongoDB, with a KrishiHaat system instruction that forbids invented listings. The Gemini key is server-only; the client calls `POST /api/ai/chat`.
 
 ## Stack
 
 - Node.js (>= 20.19) + Express + TypeScript (strict)
-- MongoDB via Mongoose 9 (connection foundation; no application collections yet)
+- MongoDB via Mongoose 9 (users, crops, batches, orders and payments models)
 - ESLint (TypeScript)
 - Modular feature-based architecture under `src/modules/`
 - Automated tests with the built-in Node.js test runner (database mocked; no Atlas credentials needed)
