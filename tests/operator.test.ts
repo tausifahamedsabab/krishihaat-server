@@ -508,18 +508,23 @@ function dayOffsetIso(offsetDays: number): string {
   return new Date(Date.now() + offsetDays * 86400000).toISOString().slice(0, 10);
 }
 
-test("parseCreateBatchInput enforces listing-type/harvest-date consistency", () => {
-  // ready allows today and past harvest dates.
-  assert.doesNotThrow(() => parseCreateBatchInput({ ...validCreateBody, listingType: "ready", harvestDate: dayOffsetIso(0) }));
-  assert.doesNotThrow(() => parseCreateBatchInput({ ...validCreateBody, listingType: "ready", harvestDate: "2020-01-01" }));
-  assert.throws(() => parseCreateBatchInput({ ...validCreateBody, listingType: "ready", harvestDate: dayOffsetIso(7) }), /may use today's or a past/);
-  // upcoming requires a strictly future harvest date.
-  assert.throws(() => parseCreateBatchInput({ ...validCreateBody, listingType: "upcoming", harvestDate: dayOffsetIso(0) }), /strictly in the future/);
-  assert.throws(() => parseCreateBatchInput({ ...validCreateBody, listingType: "upcoming", harvestDate: "2020-01-01" }), /strictly in the future/);
-  assert.doesNotThrow(() => parseCreateBatchInput({ ...validCreateBody, listingType: "upcoming", harvestDate: dayOffsetIso(7) }));
+test("parseCreateBatchInput requires a strictly future harvest date for every listing type", () => {
+  // The Ready classification never allows today or a past harvest date.
+  for (const listingType of ["ready", "upcoming", undefined]) {
+    assert.throws(
+      () => parseCreateBatchInput({ ...validCreateBody, listingType, harvestDate: dayOffsetIso(0) }),
+      /strictly in the future/,
+    );
+    assert.throws(
+      () => parseCreateBatchInput({ ...validCreateBody, listingType, harvestDate: "2020-01-01" }),
+      /strictly in the future/,
+    );
+    assert.doesNotThrow(
+      () => parseCreateBatchInput({ ...validCreateBody, listingType, harvestDate: dayOffsetIso(7) }),
+    );
+  }
   // invalid listingType values.
   assert.throws(() => parseCreateBatchInput({ ...validCreateBody, listingType: "preorder" }), /must be one of/);
-  assert.throws(() => parseCreateBatchInput({ ...validCreateBody, listingType: undefined }), /Field "listingType" is required./);
 });
 
 test("createBatchForOperator persists listingType and legacy batches serialize as upcoming", async () => {
@@ -536,7 +541,7 @@ test("createBatchForOperator persists listingType and legacy batches serialize a
   };
 
   try {
-    const input = parseCreateBatchInput({ ...validCreateBody, listingType: "ready", harvestDate: "2020-01-01" });
+    const input = parseCreateBatchInput({ ...validCreateBody, listingType: "ready", harvestDate: dayOffsetIso(7) });
     const operator = { id: OPERATOR_ID, farmName: "Barind Mango Growers", name: "Operator", email: "operator@example.com" };
     const created = await createBatchForOperator(operator, input);
     assert.equal(created.listingType, "ready");
@@ -551,7 +556,7 @@ test("createBatchForOperator persists listingType and legacy batches serialize a
   }
 });
 
-test("updateOwnBatch allows upcoming to ready with a valid ready-state harvest date", async () => {
+test("updateOwnBatch persists the legacy listing type classification", async () => {
   const originalFindOne = BatchModel.findOne;
   const originalFindOneAndUpdate = BatchModel.findOneAndUpdate;
   let capturedUpdate: Record<string, unknown> | null = null;
@@ -564,14 +569,14 @@ test("updateOwnBatch allows upcoming to ready with a valid ready-state harvest d
   ) => {
     capturedUpdate = update;
     return {
-      populate: () => chain(fakeBatch({ listingType: "ready", harvestDate: new Date("2020-01-01") })),
+      populate: () => chain(fakeBatch({ listingType: "ready", harvestDate: new Date(Date.now() + 7 * 86400000) })),
     };
   };
 
   try {
     const updated = await updateOwnBatch(OPERATOR_ID, BATCH_ID, {
       listingType: "ready",
-      harvestDate: "2020-01-01",
+      harvestDate: dayOffsetIso(7),
     });
     assert.equal(updated.listingType, "ready");
     const setClause = (capturedUpdate as unknown as { $set: Record<string, unknown> }).$set;
@@ -583,31 +588,43 @@ test("updateOwnBatch allows upcoming to ready with a valid ready-state harvest d
   }
 });
 
-test("updateOwnBatch rejects changing an upcoming batch to ready without a ready-state harvest date", async () => {
+test("updateOwnBatch rejects a past harvest date even for a ready batch", async () => {
   const originalFindOne = BatchModel.findOne;
   (BatchModel as unknown as { findOne: unknown }).findOne = () =>
     chain(fakeBatch({ listingType: "upcoming", harvestDate: new Date(Date.now() + 7 * 86400000) }));
   try {
     await assert.rejects(
-      updateOwnBatch(OPERATOR_ID, BATCH_ID, { listingType: "ready" }),
-      /may use today's or a past/,
+      updateOwnBatch(OPERATOR_ID, BATCH_ID, { listingType: "ready", harvestDate: "2020-01-01" }),
+      /strictly in the future/,
     );
   } finally {
     BatchModel.findOne = originalFindOne;
   }
 });
 
-test("updateOwnBatch rejects ready to upcoming without a future harvest date", async () => {
+test("updateOwnBatch allows changing the listing type without touching the harvest date", async () => {
   const originalFindOne = BatchModel.findOne;
+  const originalFindOneAndUpdate = BatchModel.findOneAndUpdate;
+  let capturedUpdate: Record<string, unknown> | null = null;
+
   (BatchModel as unknown as { findOne: unknown }).findOne = () =>
     chain(fakeBatch({ listingType: "ready", harvestDate: new Date("2020-01-01") }));
+  (BatchModel as unknown as { findOneAndUpdate: unknown }).findOneAndUpdate = (
+    _filter: unknown,
+    update: Record<string, unknown>,
+  ) => {
+    capturedUpdate = update;
+    return { populate: () => chain(fakeBatch({ listingType: "upcoming" })) };
+  };
+
   try {
-    await assert.rejects(
-      updateOwnBatch(OPERATOR_ID, BATCH_ID, { listingType: "upcoming" }),
-      /strictly in the future/,
-    );
+    await updateOwnBatch(OPERATOR_ID, BATCH_ID, { listingType: "upcoming" });
+    const setClause = (capturedUpdate as unknown as { $set: Record<string, unknown> }).$set;
+    assert.equal(setClause.listingType, "upcoming");
+    assert.equal("harvestDate" in setClause, false);
   } finally {
     BatchModel.findOne = originalFindOne;
+    BatchModel.findOneAndUpdate = originalFindOneAndUpdate;
   }
 });
 

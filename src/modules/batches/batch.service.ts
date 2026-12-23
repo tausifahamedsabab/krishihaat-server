@@ -123,34 +123,32 @@ function parseHarvestDateValue(value: unknown): Date {
   return date;
 }
 
-function assertHarvestDateMatchesListing(date: Date, listingType: BatchListingType): void {
+/**
+ * PDF batch form rule: the harvest date must be a future date. This applies
+ * to every listing type - the legacy "ready" classification never relaxes
+ * it, so an open batch can never be created with a passed harvest date.
+ */
+function assertFutureHarvestDate(date: Date): void {
   const startOfToday = startOfTodayUtc();
   const harvestDay = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
-  if (listingType === "ready") {
-    // "ready" batches may be harvested today or already in the past,
-    // so a harvest date in the future is rejected.
-    if (harvestDay > startOfToday) {
-      throw new HttpError(400, "Ready batches may use today's or a past harvest date.");
-    }
-  } else if (harvestDay <= startOfToday) {
-    // "upcoming" batches must be strictly in the future.
-    throw new HttpError(400, "Upcoming batches require a harvest date strictly in the future.");
+  if (harvestDay <= startOfToday) {
+    throw new HttpError(400, "Harvest date must be strictly in the future.");
   }
 }
 
 export function parseBatchListingType(value: unknown): BatchListingType {
-  if (value === undefined) {
-    throw new HttpError(400, 'Field "listingType" is required.');
-  }
+  // Legacy classification: absent means "upcoming". It no longer changes
+  // ordering or harvest-date rules, so clients may omit it.
+  if (value === undefined) return "upcoming";
   if (typeof value !== "string" || !(BATCH_LISTING_TYPES as readonly string[]).includes(value)) {
     throw new HttpError(400, `Field "listingType" must be one of: ${BATCH_LISTING_TYPES.join(", ")}.`);
   }
   return value as BatchListingType;
 }
 
-function parseHarvestDate(value: unknown, listingType: BatchListingType): Date {
+function parseHarvestDate(value: unknown): Date {
   const date = parseHarvestDateValue(value);
-  assertHarvestDateMatchesListing(date, listingType);
+  assertFutureHarvestDate(date);
   return date;
 }
 
@@ -194,7 +192,7 @@ export function parseCreateBatchInput(body: Record<string, unknown>): CreateBatc
     title: requiredString(body, "title", 160),
     description: optionalString(body, "description", 2000),
     district: requiredString(body, "district", 80),
-    harvestDate: parseHarvestDate(body.harvestDate, listingType),
+    harvestDate: parseHarvestDate(body.harvestDate),
     totalKg: parseWholeKg(body, "totalKg"),
     pricePerKg: parsePositiveNumber(body, "pricePerKg"),
     minOrderKg: parseWholeKg(body, "minOrderKg"),
@@ -317,23 +315,18 @@ export async function updateOwnBatch(
     throw new HttpError(409, "Only open batches can be edited.");
   }
 
-  // Resolve the effective listing type: an update may change it. When the
-  // classification actually changes and harvestDate is not being updated,
-  // the batch's current harvest date must satisfy the new listing type.
+  // Resolve the effective listing type: an update may change the legacy
+  // classification, which never affects the harvest-date rule.
   let listingType = batch.listingType ?? "upcoming";
   if (body.listingType !== undefined) {
-    const nextListingType = parseBatchListingType(body.listingType);
-    if (body.harvestDate === undefined && (batch.listingType ?? "upcoming") !== nextListingType) {
-      assertHarvestDateMatchesListing(batch.harvestDate, nextListingType);
-    }
-    listingType = nextListingType;
+    listingType = parseBatchListingType(body.listingType);
   }
 
   const updates: Record<string, unknown> = {};
   if (body.title !== undefined) updates.title = requiredString(body, "title", 160);
   if (body.description !== undefined) updates.description = optionalString(body, "description", 2000) ?? null;
   if (body.district !== undefined) updates.district = requiredString(body, "district", 80);
-  if (body.harvestDate !== undefined) updates.harvestDate = parseHarvestDate(body.harvestDate, listingType);
+  if (body.harvestDate !== undefined) updates.harvestDate = parseHarvestDate(body.harvestDate);
   if (body.listingType !== undefined) updates.listingType = listingType;
   if (body.pricePerKg !== undefined) updates.pricePerKg = parsePositiveNumber(body, "pricePerKg");
   if (body.deliveryCharge !== undefined) {
