@@ -4,12 +4,12 @@ import { test } from "node:test";
 import { buildEnv } from "../src/config/env.js";
 import { registerGracefulShutdown } from "../src/server.js";
 
-function baseProdEnv() {
+function baseProdEnv(): Record<string, string | undefined> {
   return {
     NODE_ENV: "production",
     CLIENT_URL: "https://krishihaat.example.com",
     BETTER_AUTH_URL: "https://api.krishihaat.example.com",
-    SERVER_PUBLIC_URL: "https://api.krishihaat.example.com",
+    SERVER_URL: "https://api.krishihaat.example.com",
     MONGODB_URI: "mongodb+srv://user:REDACTED@cluster.example.mongodb.net/krishihaat",
     BETTER_AUTH_SECRET: "a-strong-secret-value",
   };
@@ -20,7 +20,7 @@ test("buildEnv allows development defaults for local URLs", () => {
   assert.equal(env.nodeEnv, "development");
   assert.equal(env.clientUrl, "http://localhost:3000");
   assert.equal(env.betterAuthUrl, undefined);
-  assert.equal(env.serverPublicUrl, undefined);
+  assert.equal(env.serverUrl, undefined);
   assert.equal(env.mongodbUri, undefined);
   assert.equal(env.betterAuthSecret, undefined);
 });
@@ -29,7 +29,7 @@ test("buildEnv requires critical URLs/secrets in production", () => {
   const required: Array<keyof ReturnType<typeof baseProdEnv>> = [
     "CLIENT_URL",
     "BETTER_AUTH_URL",
-    "SERVER_PUBLIC_URL",
+    "SERVER_URL",
     "MONGODB_URI",
     "BETTER_AUTH_SECRET",
   ];
@@ -50,7 +50,7 @@ test("buildEnv rejects localhost/invalid public URLs in production", () => {
     { key: "CLIENT_URL", value: "http://localhost:3000" },
     { key: "CLIENT_URL", value: "http://127.0.0.1:3000" },
     { key: "BETTER_AUTH_URL", value: "https://localhost:5000" },
-    { key: "SERVER_PUBLIC_URL", value: "https://127.0.0.1:5000" },
+    { key: "SERVER_URL", value: "https://127.0.0.1:5000" },
     { key: "CLIENT_URL", value: "not-a-url" },
   ] as const;
 
@@ -62,6 +62,20 @@ test("buildEnv rejects localhost/invalid public URLs in production", () => {
       `expected ${bad.key}=${bad.value} to fail`,
     );
   }
+});
+
+test("buildEnv prefers SERVER_URL and still reads the old SERVER_PUBLIC_URL", () => {
+  const fromNewName = buildEnv(baseProdEnv());
+  assert.equal(fromNewName.serverUrl, "https://api.krishihaat.example.com");
+
+  const legacySource = baseProdEnv();
+  legacySource.SERVER_PUBLIC_URL = "https://legacy.krishihaat.example.com";
+  delete (legacySource as Partial<ReturnType<typeof baseProdEnv>>).SERVER_URL;
+  assert.equal(buildEnv(legacySource).serverUrl, "https://legacy.krishihaat.example.com");
+
+  // The current name wins when both are set.
+  const both = { ...legacySource, SERVER_URL: "https://new.krishihaat.example.com" };
+  assert.equal(buildEnv(both).serverUrl, "https://new.krishihaat.example.com");
 });
 
 test("buildEnv keeps optional integrations optional", () => {

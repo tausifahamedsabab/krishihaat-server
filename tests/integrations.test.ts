@@ -612,7 +612,7 @@ test("initiatePaymentForOrder fails safely when SSLCommerz is not configured", a
   try {
     await assert.rejects(
       initiatePaymentForOrder(USER_ID, ORDER_ID, {
-        sslOverrides: { storeId: "", storePassword: "", serverPublicUrl: "http://localhost:5000" },
+        sslOverrides: { storeId: "", storePassword: "", serverUrl: "http://localhost:5000" },
       }),
       /not configured/,
     );

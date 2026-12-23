@@ -17,19 +17,19 @@ export interface SslCommerzOverrides {
   storeId?: string;
   storePassword?: string;
   isLive?: boolean;
-  serverPublicUrl?: string;
+  serverUrl?: string;
   clientUrl?: string;
 }
 
 export function getSslCommerzConfig(overrides: SslCommerzOverrides = {}): SslCommerzConfig {
   const storeId = overrides.storeId ?? env.sslCommerzStoreId;
   const storePassword = overrides.storePassword ?? env.sslCommerzStorePassword;
-  const serverPublicUrl = (overrides.serverPublicUrl ?? env.serverPublicUrl)?.replace(/\/+$/, "");
+  const serverUrl = (overrides.serverUrl ?? env.serverUrl)?.replace(/\/+$/, "");
 
-  if (!storeId || !storePassword || !serverPublicUrl) {
+  if (!storeId || !storePassword || !serverUrl) {
     throw new HttpError(
       503,
-      "Payment is not configured. SSLCommerz credentials and SERVER_PUBLIC_URL are required.",
+      "Payment is not configured. SSLCommerz credentials and SERVER_URL are required.",
     );
   }
 
@@ -37,10 +37,10 @@ export function getSslCommerzConfig(overrides: SslCommerzOverrides = {}): SslCom
     storeId,
     storePassword,
     isLive: overrides.isLive ?? env.sslCommerzIsLive,
-    successUrl: `${serverPublicUrl}/api/payments/callback/success`,
-    failUrl: `${serverPublicUrl}/api/payments/callback/fail`,
-    cancelUrl: `${serverPublicUrl}/api/payments/callback/cancel`,
-    ipnUrl: `${serverPublicUrl}/api/payments/callback/ipn`,
+    successUrl: `${serverUrl}/api/payments/callback/success`,
+    failUrl: `${serverUrl}/api/payments/callback/fail`,
+    cancelUrl: `${serverUrl}/api/payments/callback/cancel`,
+    ipnUrl: `${serverUrl}/api/payments/callback/ipn`,
   };
 }
 

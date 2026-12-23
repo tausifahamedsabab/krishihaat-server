@@ -55,7 +55,7 @@ copy .env.example .env        # Windows cmd
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | No (both needed for Google sign-in) | — | Google OAuth Web client credentials |
 | `SSLCOMMERZ_STORE_ID` / `SSLCOMMERZ_STORE_PASSWORD` | No (payments return 503 until set) | — | SSLCommerz sandbox store credentials (server only) |
 | `SSLCOMMERZ_IS_LIVE` | No | `false` | `true` only with live credentials + explicit approval |
-| `SERVER_PUBLIC_URL` | No (required for payments) | — | Public HTTPS base URL of this API (callbacks + IPN) |
+| `SERVER_URL` | No (required for payments) | — | Public HTTPS base URL of this API (callbacks + IPN). The old `SERVER_PUBLIC_URL` name is still read as a fallback |
 | `GEMINI_API_KEY` / `GEMINI_MODEL` | No (AI returns 503 until set) | `gemini-3.5-flash-lite` | Gemini API key (server only) + model name |
 | `IMGBB_API_KEY` | No (uploads return 503 until set) | — | ImgBB API key (server only) |
 | `PORT` | No | `5000` | Port the API listens on |
@@ -151,7 +151,7 @@ reconstructed from stored records and is therefore not fabricated.
   Network Access. Put the SRV URI (with database name, e.g. `/krishihaat`)
   in your local `.env` only.
 - **SSLCommerz (sandbox):** obtain sandbox store ID/password from
-  SSLCommerz, set `SSLCOMMERZ_*` + `SERVER_PUBLIC_URL` to a public HTTPS URL
+  SSLCommerz, set `SSLCOMMERZ_*` + `SERVER_URL` to a public HTTPS URL
   reachable by the gateway (IPN cannot reach `localhost` — use your deployed
   staging URL or a tunnel for local callback tests). Payment flow:
   `POST /api/payments/initiate` (buyer token) → gateway → callbacks at

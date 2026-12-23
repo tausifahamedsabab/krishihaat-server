@@ -135,6 +135,8 @@ export interface EnvSource {
   SSLCOMMERZ_STORE_ID?: string;
   SSLCOMMERZ_STORE_PASSWORD?: string;
   SSLCOMMERZ_IS_LIVE?: string;
+  SERVER_URL?: string;
+  /** @deprecated Old name of SERVER_URL; still read as a fallback. */
   SERVER_PUBLIC_URL?: string;
   GEMINI_API_KEY?: string;
   GEMINI_MODEL?: string;
@@ -208,10 +210,16 @@ export function buildEnv(source: EnvSource) {
     sslCommerzStoreId: parseOptionalString(source.SSLCOMMERZ_STORE_ID),
     sslCommerzStorePassword: parseOptionalString(source.SSLCOMMERZ_STORE_PASSWORD),
     sslCommerzIsLive: source.SSLCOMMERZ_IS_LIVE === "true",
-    serverPublicUrl: parseBaseUrl("SERVER_PUBLIC_URL", source.SERVER_PUBLIC_URL, {
-      requiredInProduction: true,
-      nodeEnv,
-    }),
+    // Public base URL of this API (SSLCommerz callbacks). SERVER_URL is the
+    // current name; the old SERVER_PUBLIC_URL is still read as a fallback.
+    serverUrl: parseBaseUrl(
+      "SERVER_URL",
+      parseOptionalString(source.SERVER_URL) ?? parseOptionalString(source.SERVER_PUBLIC_URL),
+      {
+        requiredInProduction: true,
+        nodeEnv,
+      },
+    ),
     // Gemini - server only.
     geminiApiKey: parseOptionalString(source.GEMINI_API_KEY),
     geminiModel: parseOptionalString(source.GEMINI_MODEL) ?? "gemini-3.5-flash-lite",

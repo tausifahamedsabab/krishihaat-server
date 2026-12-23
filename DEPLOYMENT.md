@@ -54,7 +54,7 @@ Required:
 | `BETTER_AUTH_SECRET` | Long random signing secret |
 | `BETTER_AUTH_URL` | Public https URL of this API project |
 | `CLIENT_URL` | Public https URL of the frontend project |
-| `SERVER_PUBLIC_URL` | Public https URL of this API (SSLCommerz callbacks) |
+| `SERVER_URL` | Public https URL of this API (SSLCommerz callbacks; old `SERVER_PUBLIC_URL` still accepted) |
 | `CRON_SECRET` | Random secret for the cron endpoint |
 
 Conditionally required / optional:
@@ -135,9 +135,10 @@ In Google Cloud Console, for the OAuth client used by the backend:
 ## SSLCommerz checklist (sandbox first)
 
 1. Use sandbox store credentials; keep `SSLCOMMERZ_IS_LIVE=false`.
-2. `SERVER_PUBLIC_URL` must be the public https API URL so the gateway can POST
-   to `/api/payments/callback/{success,fail,cancel,ipn}`.
-3. Set the IPN URL in the SSLCommerz panel to `<SERVER_PUBLIC_URL>/api/payments/callback/ipn`.
+2. `SERVER_URL` must be the public https API URL so the gateway can POST
+   to `/api/payments/callback/{success,fail,cancel,ipn}` (the old
+   `SERVER_PUBLIC_URL` name is still read as a fallback).
+3. Set the IPN URL in the SSLCommerz panel to `<SERVER_URL>/api/payments/callback/ipn`.
 4. Verify each callback is reachable after deployment (a sandbox test payment).
 5. Before going live (separate approval required): obtain live credentials,
    update the live IPN URL, set `SSLCOMMERZ_IS_LIVE=true`, and re-run payment
