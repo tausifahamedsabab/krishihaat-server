@@ -8,5 +8,6 @@ export const ordersRouter = Router();
 
 // Only buyers can place orders (PDF: Pre-Order Flow is Users Only).
 ordersRouter.post("/", verifyToken, verifyBuyer, createOrder);
-ordersRouter.get("/", verifyToken, verifyUser, listMyOrders);
+// PDF API table: the buyer's own orders.
+ordersRouter.get("/my", verifyToken, verifyUser, listMyOrders);
 ordersRouter.get("/:id", verifyToken, verifyUser, getMyOrder);

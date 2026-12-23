@@ -32,8 +32,14 @@ function requireUser(req: Request) {
 export async function listPublic(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const { page, limit } = parsePagination(req.query.page, req.query.limit, 9);
+    const search =
+      typeof req.query.search === "string"
+        ? req.query.search
+        : typeof req.query.q === "string"
+          ? req.query.q
+          : undefined;
     const result = await listPublicBatches({
-      q: typeof req.query.q === "string" ? req.query.q : undefined,
+      q: search,
       category: typeof req.query.category === "string" ? req.query.category : undefined,
       district: typeof req.query.district === "string" ? req.query.district : undefined,
       status: typeof req.query.status === "string" ? req.query.status : undefined,
@@ -44,7 +50,13 @@ export async function listPublic(req: Request, res: Response, next: NextFunction
       page,
       limit,
     });
-    res.status(200).json({ success: true, data: result.data, pagination: result.pagination });
+    // PDF API contract: { batches, total, page, totalPages }.
+    res.status(200).json({
+      batches: result.data,
+      total: result.pagination.total,
+      page: result.pagination.page,
+      totalPages: result.pagination.totalPages,
+    });
   } catch (error) {
     next(error);
   }

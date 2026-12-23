@@ -762,6 +762,11 @@ export async function getOperatorStats(operatorId: string) {
 }
 
 const PUBLIC_SORTS: Record<string, Record<string, 1 | -1>> = {
+  // PDF Challenge 1 sort values.
+  "price-asc": { pricePerKg: 1 },
+  "price-desc": { pricePerKg: -1 },
+  "harvest-asc": { harvestDate: 1 },
+  // Legacy values kept for existing clients.
   "harvestDate:asc": { harvestDate: 1 },
   "harvestDate:desc": { harvestDate: -1 },
   "pricePerKg:asc": { pricePerKg: 1 },

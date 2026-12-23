@@ -35,7 +35,7 @@ no refresh-token grant.
 Registration always creates `role: "user"`, `isVerified: false`
 (`input: false` additional fields — signup, profile update and OAuth
 profile mapping cannot set them). An admin approves via
-`PATCH /api/users/admin/:id/verify-operator`, which atomically sets
+`PATCH /api/admin/users/:id/verify`, which atomically sets
 `role: "operator"` + `isVerified: true` (rejection stores an optional
 reason). Only verified operators pass `verifyOperator`. The first admin is
 created only by the trusted local bootstrap script — there is no public

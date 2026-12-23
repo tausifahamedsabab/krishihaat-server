@@ -19,13 +19,19 @@ import {
   updateBatchStatus,
 } from "./batch.controller.js";
 
+// Operator stats (PDF API table: GET /api/operator/stats), mounted at
+// /api/operator by app.ts.
+export const operatorRouter = Router();
+operatorRouter.get("/stats", verifyToken, verifyOperator, getStats);
+
 export const batchesRouter = Router();
 
-// Public marketplace (no auth)
+// Public marketplace (no auth). PDF query contract:
+// ?search=&category=&district=&sort=price-asc|price-desc|harvest-asc&page=&limit=
+// (legacy q / harvestDate:asc / pricePerKg:* are still accepted).
 batchesRouter.get("/", listPublic);
 
 // Operator-owned (authenticated + verified via middleware order below)
-batchesRouter.get("/stats", verifyToken, verifyOperator, getStats);
 batchesRouter.get("/mine", verifyToken, verifyOperator, listMine);
 batchesRouter.post("/", verifyToken, verifyOperator, createBatch);
 batchesRouter.get("/mine/:id", verifyToken, verifyOperator, getMine);

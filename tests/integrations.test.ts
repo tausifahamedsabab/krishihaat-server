@@ -652,6 +652,40 @@ test("listPublicBatches applies search/category/district/status filters server-s
   }
 });
 
+test("listPublicBatches maps the PDF sort values onto the same queries as the legacy names", async () => {
+  const originalFind = BatchModel.find;
+  const originalCount = BatchModel.countDocuments;
+  const capturedSorts: Array<Record<string, unknown>> = [];
+
+  (BatchModel as unknown as { find: unknown }).find = () => {
+    const value: Record<string, unknown> = {};
+    for (const method of ["skip", "limit", "populate"]) {
+      value[method] = () => value;
+    }
+    value.sort = (sort: Record<string, unknown>) => {
+      capturedSorts.push(sort);
+      return value;
+    };
+    value.lean = async () => [];
+    return value;
+  };
+  (BatchModel as unknown as { countDocuments: unknown }).countDocuments = async () => 0;
+
+  try {
+    for (const sort of ["price-asc", "price-desc", "harvest-asc", "pricePerKg:asc"]) {
+      await listPublicBatches({ sort, page: 1, limit: 9 });
+    }
+    assert.deepEqual(capturedSorts[0], { pricePerKg: 1 });
+    assert.deepEqual(capturedSorts[1], { pricePerKg: -1 });
+    assert.deepEqual(capturedSorts[2], { harvestDate: 1 });
+    // Legacy value stays identical to the PDF value.
+    assert.deepEqual(capturedSorts[3], capturedSorts[0]);
+  } finally {
+    BatchModel.find = originalFind;
+    BatchModel.countDocuments = originalCount;
+  }
+});
+
 test("AI chat parsing validates message and history shape", () => {
   assert.deepEqual(parseAiChatInput({ message: " hello " }), { message: "hello", history: [] });
   assert.throws(() => parseAiChatInput({ message: "x".repeat(1001) }), /at most 1000/);

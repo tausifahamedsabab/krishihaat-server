@@ -25,5 +25,6 @@ paymentsRouter.post("/callback/fail", gatewayCallback("fail"));
 paymentsRouter.post("/callback/cancel", gatewayCallback("cancel"));
 paymentsRouter.post("/callback/ipn", gatewayCallback("ipn"));
 
-paymentsRouter.get("/", verifyToken, verifyUser, listMyPayments);
+// PDF API table: the buyer's own payments.
+paymentsRouter.get("/my", verifyToken, verifyUser, listMyPayments);
 paymentsRouter.get("/:id", verifyToken, verifyUser, getMyPayment);

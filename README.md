@@ -125,7 +125,7 @@ npm run admin:bootstrap -- you@example.com
 
 This requires your local `.env` (`MONGODB_URI`) and is idempotent. Afterwards
 admins can verify operators / change roles via
-`PATCH /api/users/admin/:id/verify-operator` and
+`PATCH /api/admin/users/:id/verify` and
 `PATCH /api/users/admin/:id/role` (admin token required).
 
 ## Notifications (derived feed — no extra collection)
