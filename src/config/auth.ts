@@ -60,6 +60,43 @@ export function resolveSignupRole(accountType: unknown): "user" | "operator" {
   return accountType === "operator" ? "operator" : "user";
 }
 
+export interface GoogleOAuthStatus {
+  /** True only when both credentials are present and non-empty after trimming. */
+  enabled: boolean;
+  /** Names of the missing variables (never their values). */
+  missing: Array<"GOOGLE_CLIENT_ID" | "GOOGLE_CLIENT_SECRET">;
+}
+
+/**
+ * Single source of truth for whether the Google provider is registered.
+ * Both credentials must be non-empty after trimming; whitespace-only values
+ * count as missing. The result never contains credential material, so it is
+ * safe to log.
+ */
+export function getGoogleOAuthStatus(
+  clientId: string | undefined | null,
+  clientSecret: string | undefined | null,
+): GoogleOAuthStatus {
+  const missing: GoogleOAuthStatus["missing"] = [];
+  if (!clientId?.trim()) missing.push("GOOGLE_CLIENT_ID");
+  if (!clientSecret?.trim()) missing.push("GOOGLE_CLIENT_SECRET");
+  return { enabled: missing.length === 0, missing };
+}
+
+/** The Better Auth google provider options, or undefined when disabled. */
+export function buildGoogleSocialProvider(
+  clientId: string | undefined | null,
+  clientSecret: string | undefined | null,
+) {
+  if (!getGoogleOAuthStatus(clientId, clientSecret).enabled) return undefined;
+  return {
+    google: {
+      clientId: (clientId as string).trim(),
+      clientSecret: (clientSecret as string).trim(),
+    },
+  };
+}
+
 export interface CreateAuthOptions {
   secret: string;
   baseURL: string;
@@ -77,7 +114,7 @@ export interface CreateAuthOptions {
 }
 
 export function createAuth(options: CreateAuthOptions) {
-  const googleEnabled = Boolean(options.googleClientId && options.googleClientSecret);
+  const googleProvider = buildGoogleSocialProvider(options.googleClientId, options.googleClientSecret);
 
   return betterAuth({
     secret: options.secret,
@@ -109,16 +146,7 @@ export function createAuth(options: CreateAuthOptions) {
       window: 60,
       max: 100,
     },
-    ...(googleEnabled
-      ? {
-          socialProviders: {
-            google: {
-              clientId: options.googleClientId as string,
-              clientSecret: options.googleClientSecret as string,
-            },
-          },
-        }
-      : {}),
+    ...(googleProvider ? { socialProviders: googleProvider } : {}),
     hooks: {
       before: createAuthMiddleware(async (ctx) => {
         if (ctx.path === "/sign-up/email") {
@@ -180,6 +208,18 @@ export function initializeAuth(): AuthInstance {
   if (!env.betterAuthUrl) {
     throw new Error(
       "BETTER_AUTH_URL is not configured. Set BETTER_AUTH_URL in the server environment (see .env.example) before starting the server.",
+    );
+  }
+
+  // Safe diagnostic (names/booleans only): a missing or empty pair silently
+  // disables Google sign-in (PROVIDER_NOT_FOUND), so say so in the logs
+  // instead of hiding the configuration problem. Runs once per instance.
+  const googleStatus = getGoogleOAuthStatus(env.googleClientId, env.googleClientSecret);
+  if (googleStatus.enabled) {
+    console.log("Google OAuth: enabled (GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are set).");
+  } else {
+    console.warn(
+      `Google OAuth: disabled - missing ${googleStatus.missing.join(", ")}. Google sign-in will fail with PROVIDER_NOT_FOUND until both are set in the server environment.`,
     );
   }
 

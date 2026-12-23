@@ -4,7 +4,13 @@ import { test } from "node:test";
 import express from "express";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 
-import { resolveSignupRole, userAdditionalFields, validatePasswordComplexity } from "../src/config/auth.js";
+import {
+  buildGoogleSocialProvider,
+  getGoogleOAuthStatus,
+  resolveSignupRole,
+  userAdditionalFields,
+  validatePasswordComplexity,
+} from "../src/config/auth.js";
 import { createVerifyToken } from "../src/common/middleware/auth.js";
 import { verifyAdmin, verifyBuyer, verifyOperator, verifyUser } from "../src/common/middleware/roles.js";
 import { UserModel } from "../src/modules/users/user.model.js";
@@ -264,6 +270,53 @@ test("signup account type only ever yields user or operator", () => {
   assert.equal(resolveSignupRole("superadmin"), "user");
   assert.equal(resolveSignupRole(undefined), "user");
   assert.equal(resolveSignupRole(null), "user");
+});
+
+test("google oauth is enabled only when both credentials are present", () => {
+  assert.deepEqual(getGoogleOAuthStatus("client-id", "client-secret"), {
+    enabled: true,
+    missing: [],
+  });
+  // Surrounding whitespace is trimmed, not treated as missing.
+  assert.equal(getGoogleOAuthStatus("  client-id  ", " client-secret ").enabled, true);
+});
+
+test("google oauth is disabled when the client id is missing", () => {
+  for (const clientId of [undefined, null, "", "   "]) {
+    const status = getGoogleOAuthStatus(clientId, "client-secret");
+    assert.equal(status.enabled, false);
+    assert.deepEqual(status.missing, ["GOOGLE_CLIENT_ID"]);
+  }
+});
+
+test("google oauth is disabled when the client secret is missing", () => {
+  for (const clientSecret of [undefined, null, "", " \t "]) {
+    const status = getGoogleOAuthStatus("client-id", clientSecret);
+    assert.equal(status.enabled, false);
+    assert.deepEqual(status.missing, ["GOOGLE_CLIENT_SECRET"]);
+  }
+});
+
+test("google oauth reports both names when both credentials are missing or blank", () => {
+  assert.deepEqual(getGoogleOAuthStatus(undefined, undefined).missing, [
+    "GOOGLE_CLIENT_ID",
+    "GOOGLE_CLIENT_SECRET",
+  ]);
+  assert.deepEqual(getGoogleOAuthStatus("  ", "").missing, ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"]);
+  // The diagnostic carries names only - never credential material.
+  const status = getGoogleOAuthStatus("secret-looking-id", "");
+  assert.equal(JSON.stringify(status).includes("secret-looking-id"), false);
+});
+
+test("google provider is registered only when both credentials are present", () => {
+  assert.deepEqual(buildGoogleSocialProvider(" client-id ", " client-secret "), {
+    google: { clientId: "client-id", clientSecret: "client-secret" },
+  });
+  assert.equal(buildGoogleSocialProvider(undefined, "client-secret"), undefined);
+  assert.equal(buildGoogleSocialProvider("client-id", undefined), undefined);
+  assert.equal(buildGoogleSocialProvider("", ""), undefined);
+  assert.equal(buildGoogleSocialProvider("   ", "client-secret"), undefined);
+  assert.equal(buildGoogleSocialProvider("client-id", "   "), undefined);
 });
 
 test("role and isVerified are server-owned additional fields with safe defaults", () => {

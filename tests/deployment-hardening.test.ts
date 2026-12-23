@@ -94,6 +94,20 @@ test("buildEnv keeps optional integrations optional", () => {
   assert.equal(env.sslCommerzStoreId, undefined);
 });
 
+test("buildEnv treats blank Google credentials as missing", () => {
+  const blank = buildEnv({ ...baseProdEnv(), GOOGLE_CLIENT_ID: "   ", GOOGLE_CLIENT_SECRET: "" });
+  assert.equal(blank.googleClientId, undefined);
+  assert.equal(blank.googleClientSecret, undefined);
+
+  const set = buildEnv({
+    ...baseProdEnv(),
+    GOOGLE_CLIENT_ID: "  test-client-id  ",
+    GOOGLE_CLIENT_SECRET: "test-client-secret",
+  });
+  assert.equal(set.googleClientId, "test-client-id");
+  assert.equal(set.googleClientSecret, "test-client-secret");
+});
+
 test("registerGracefulShutdown shuts down once and closes server/db", async () => {
   let closeCalls = 0;
   let disconnectCalls = 0;
