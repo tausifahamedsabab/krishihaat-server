@@ -10,10 +10,11 @@
     "start": "node dist/server.js",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
-    "test": "node --import tsx --test tests/health.test.ts tests/error-handling.test.ts tests/hardening.test.ts tests/deployment-hardening.test.ts tests/db.test.ts tests/auth.test.ts tests/buyer.test.ts tests/operator.test.ts tests/admin.test.ts tests/integrations.test.ts tests/seed-data.test.ts tests/notifications.test.ts tests/batch-enum-migration.test.ts",
+    "test": "node --import tsx --test tests/health.test.ts tests/error-handling.test.ts tests/hardening.test.ts tests/deployment-hardening.test.ts tests/db.test.ts tests/auth.test.ts tests/buyer.test.ts tests/operator.test.ts tests/admin.test.ts tests/integrations.test.ts tests/seed-data.test.ts tests/notifications.test.ts tests/batch-enum-migration.test.ts tests/legacy-image-backfill.test.ts",
     "admin:bootstrap": "tsx scripts/promote-admin.ts",
     "seed": "tsx scripts/seed.ts",
-    "migrate:legacy-batch-enums": "tsx scripts/migrate-legacy-batch-enums.ts"
+    "migrate:legacy-batch-enums": "tsx scripts/migrate-legacy-batch-enums.ts",
+    "migrate:legacy-image-fields": "tsx scripts/migrate-legacy-image-fields.ts"
   },
   "dependencies": {
     "@better-auth/mongo-adapter": "^1.7.31",

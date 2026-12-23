@@ -193,6 +193,34 @@ completed migration, apply the guarded inverse updates from the manifest
 documented in the script header. **Manual approval is required before any
 `--apply` run; this script never runs automatically at deployment or startup.**
 
+## Legacy image/cropId backfill (one-shot, manual approval required)
+
+Crops and batches seeded before the schema alignment store images in
+`imageUrl` and batch crop references in `crop`; current serializers read
+`image`/`cropId`, so those records render fallback images. The script
+`scripts/migrate-legacy-image-fields.ts` additively copies
+`crops.imageUrl -> crops.image` (13), `batches.imageUrl -> batches.image`
+(14) and `batches.crop -> batches.cropId` (14). Legacy fields are preserved,
+nothing is deleted, and `season` is intentionally not backfilled here. It is
+dry-run by default and refuses to write without
+`--apply --confirm-target=test`, explicit verified backup paths for both
+collections, a BazarDor/`test` identity match, resolvable crop references,
+and image assets that exist under the client `public/` directory. A second
+run modifies zero documents (already-copied fields are skipped); a different
+existing destination value aborts the run.
+
+```bash
+# Dry-run only (read-only):
+npm run migrate:legacy-image-fields -- --crops-backup <private-backup>\crops.json --batches-backup <private-backup>\batches.json
+
+# Apply (only after explicit approval and verified backups):
+npm run migrate:legacy-image-fields -- --apply --confirm-target=test --crops-backup <private-backup>\crops.json --batches-backup <private-backup>\batches.json
+```
+
+On partial failure the script rolls back only the fields it added (guarded
+`$unset`); the legacy source fields remain untouched throughout, so rollback
+is also always possible manually from the verified backups.
+
 ## Smoke checks after deploying
 
 - `GET https://<api>/api/health` and `/api/health/ready`.
