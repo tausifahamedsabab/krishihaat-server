@@ -34,6 +34,12 @@ Nothing is deployed automatically by this document; every step below is manual.
   in serverless. The MongoDB connection and Better Auth instance are created
   lazily once per warm instance and reused (idempotent initializers).
 - Node.js version: 20.x or 22.x (`engines` requires >= 20.19).
+- The static build step for the Other preset expects an output directory
+  (default `public`), so this backend-only project ships a tracked, harmless
+  `public/.gitkeep`. It deliberately contains no `index.html`: static files are
+  served before the catch-all rewrite, so an `index.html` would intercept the
+  root path instead of the Express app. Do **not** set the Output Directory to
+  `dist` — compiled backend files must never be served as static assets.
 - No background process runs. The preorder expiry sweep is a Vercel Schedule
   (see below), not `setInterval`.
 

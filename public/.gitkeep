@@ -1,0 +1,3 @@
+# Keeps the Vercel "Other" framework static output directory present.
+# This backend-only project serves no static assets: do not add an
+# index.html here, it would intercept the catch-all rewrite to the API.
