@@ -69,12 +69,12 @@ function fakeOrder(overrides: Record<string, unknown> = {}) {
 function fakePayment(overrides: Record<string, unknown> = {}) {
   return {
     _id: new mongoose.Types.ObjectId(PAYMENT_ID),
-    order: new mongoose.Types.ObjectId(ORDER_ID),
+    orderId: new mongoose.Types.ObjectId(ORDER_ID),
     user: new mongoose.Types.ObjectId(BUYER_ID),
     amount: 1260,
     currency: "BDT",
     tranId: "KH-TEST-1",
-    status: "validated",
+    status: "VALID",
     validatedAt: new Date("2026-12-20T11:00:00Z"),
     createdAt: new Date("2026-12-20T10:30:00Z"),
     updatedAt: new Date("2026-12-20T11:00:00Z"),
@@ -172,23 +172,29 @@ test("buyer feed only derives from the buyer's own orders and payments", async (
   }
 });
 
-test("buyer refund-pending payment does not duplicate as order-cancelled", async () => {
+test("buyer refund-pending order does not duplicate as order-cancelled", async () => {
   const originalOrderFind = OrderModel.find;
   const originalPaymentFind = PaymentModel.find;
   const originalBatchFind = BatchModel.find;
 
   (OrderModel as unknown as { find: unknown }).find = () =>
-    chain([fakeOrder({ status: "cancelled", updatedAt: new Date("2026-12-21T10:00:00Z") })]);
+    chain([
+      fakeOrder({
+        status: "cancelled",
+        paymentStatus: "refund_pending",
+        updatedAt: new Date("2026-12-21T10:00:00Z"),
+      }),
+    ]);
   (PaymentModel as unknown as { find: unknown }).find = () =>
-    chain([fakePayment({ status: "refund_pending", updatedAt: new Date("2026-12-21T10:00:00Z") })]);
+    chain([fakePayment({ updatedAt: new Date("2026-12-21T10:00:00Z") })]);
   (BatchModel as unknown as { find: unknown }).find = () =>
-    chain([fakeBatch({ status: "Cancelled", updatedAt: new Date("2026-12-21T10:00:00Z") })]);
+    chain([fakeBatch({ status: "cancelled", updatedAt: new Date("2026-12-21T10:00:00Z") })]);
 
   try {
     const result = await getMyNotifications(makeUser("user", BUYER_ID), { limit: 20 });
     const types = result.notifications.map((item) => item.type);
-    assert.ok(types.includes("payment_refund_pending"));
-    assert.ok(!types.includes("order_cancelled"), "refund payment already represents this event");
+    assert.ok(types.includes("order_refund_pending"));
+    assert.ok(!types.includes("order_cancelled"), "refund event already represents this state");
     assert.equal(new Set(result.notifications.map((item) => item.id)).size, result.notifications.length);
   } finally {
     OrderModel.find = originalOrderFind;
@@ -223,8 +229,8 @@ test("operator feed only references their own batches and their orders/payments"
     assert.ok(types.includes("batch_status"));
     assert.equal(String(capturedBatchFilter[0]?.operator), OPERATOR_ID);
     // Payments are queried by the fetched order ids, never by client input.
-    const paymentFilter = capturedPaymentFilter[0] as unknown as { order?: { $in: unknown[] } } | undefined;
-    assert.equal(String(paymentFilter?.order?.$in[0]), ORDER_ID);
+    const paymentFilter = capturedPaymentFilter[0] as unknown as { orderId?: { $in: unknown[] } } | undefined;
+    assert.equal(String(paymentFilter?.orderId?.$in[0]), ORDER_ID);
     // Notification messages must not leak buyer contact details.
     assert.ok(!JSON.stringify(result.notifications).includes("@example.com"));
   } finally {
@@ -234,8 +240,9 @@ test("operator feed only references their own batches and their orders/payments"
   }
 });
 
-test("admin feed surfaces pending operators and refund-pending payments only", async () => {
+test("admin feed surfaces pending operators and refund-pending orders only", async () => {
   const originalUserFind = UserModel.find;
+  const originalOrderFind = OrderModel.find;
   const originalPaymentFind = PaymentModel.find;
   const capturedUserFilter: Record<string, unknown>[] = [];
 
@@ -250,10 +257,19 @@ test("admin feed surfaces pending operators and refund-pending payments only", a
       },
     ]);
   };
-  (PaymentModel as unknown as { find: unknown }).find = (filter: Record<string, unknown>) => {
-    if (filter.status === "refund_pending") return chain([fakePayment({ status: "refund_pending" })]);
+  (OrderModel as unknown as { find: unknown }).find = (filter: Record<string, unknown>) => {
+    if (filter.paymentStatus === "refund_pending") {
+      return chain([
+        {
+          _id: new mongoose.Types.ObjectId(ORDER_ID),
+          totalAmount: 1260,
+          updatedAt: new Date("2026-12-21T10:00:00Z"),
+        },
+      ]);
+    }
     return chain([]);
   };
+  (PaymentModel as unknown as { find: unknown }).find = () => chain([]);
 
   try {
     const result = await getMyNotifications(makeUser("admin", ADMIN_ID, { isVerified: true }), { limit: 20 });
@@ -265,6 +281,7 @@ test("admin feed surfaces pending operators and refund-pending payments only", a
     assert.equal(capturedUserFilter[0]?.isVerified, false);
   } finally {
     UserModel.find = originalUserFind;
+    OrderModel.find = originalOrderFind;
     PaymentModel.find = originalPaymentFind;
   }
 });

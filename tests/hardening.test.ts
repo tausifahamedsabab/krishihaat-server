@@ -229,8 +229,8 @@ test("SSLCommerz initiation timeout maps to safe 502 and does not mark payment p
     assert.equal(created[0].status, "initiated");
     assert.equal(updates.length, 1);
     const update = updates[0].update as { $set: { status: string } };
-    assert.equal(update.$set.status, "failed");
-    assert.notEqual(update.$set.status, "validated");
+    assert.equal(update.$set.status, "FAILED");
+    assert.notEqual(update.$set.status, "VALID");
   } finally {
     OrderModel.findOne = originalOrderFindOne;
     OrderModel.findOneAndUpdate = originalOrderUpdate;

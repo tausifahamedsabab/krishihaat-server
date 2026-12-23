@@ -119,11 +119,17 @@ function setupGatewayFakes(
     },
   });
   (OrderModel as unknown as { findOneAndUpdate: unknown }).findOneAndUpdate = (
-    filter: { status?: string; preorderState?: string },
+    filter: { status?: string | { $in: string[] }; preorderState?: string },
     update: { $set: Record<string, unknown> },
   ) => ({
     lean: async () => {
-      if (state.order.status !== filter.status) return null;
+      const statusMatches =
+        typeof filter.status === "string"
+          ? state.order.status === filter.status
+          : filter.status
+            ? filter.status.$in.includes(state.order.status as string)
+            : true;
+      if (!statusMatches) return null;
       if (filter.preorderState && state.order.preorderState !== filter.preorderState) return null;
       Object.assign(state.order, update.$set);
       return state.order;
@@ -208,7 +214,7 @@ test("successful validation decrements stock exactly once and confirms the order
     assert.equal(fake.state.batch.availableKg, 90);
     assert.equal(fake.state.order.status, "confirmed");
     assert.equal(fake.state.order.paymentStatus, "paid");
-    assert.equal(fake.state.payment.status, "validated");
+    assert.equal(fake.state.payment.status, "VALID");
 
     // Duplicate callback (e.g. IPN after browser return): no second decrement.
     const duplicate = await processGatewayCallback(
@@ -235,8 +241,10 @@ test("validated payment with insufficient stock preserves payment and goes refun
     assert.equal(result.outcome, "refund_pending");
     assert.equal(fake.state.batch.availableKg, 5);
     assert.equal(fake.state.order.status, "cancelled");
-    assert.equal(fake.state.payment.status, "refund_pending");
-    assert.equal(fake.state.payment.gatewayValidationId, "VAL-1");
+    // The VALID payment record is preserved for the refund.
+    assert.equal(fake.state.order.paymentStatus, "refund_pending");
+    assert.equal(fake.state.payment.status, "VALID");
+    assert.equal(fake.state.payment.valId, "VAL-1");
   } finally {
     fake.restore();
   }
@@ -271,7 +279,8 @@ test("expired preorder allocation preserves the payment for refunds without touc
     );
     assert.equal(result.outcome, "refund_pending");
     assert.equal(fake.state.batch.availableKg, 100);
-    assert.equal(fake.state.payment.status, "refund_pending");
+    assert.equal(fake.state.order.paymentStatus, "refund_pending");
+    assert.equal(fake.state.payment.status, "VALID");
   } finally {
     fake.restore();
   }
@@ -296,7 +305,7 @@ test("wrong amount from gateway validation never changes stock or pays the order
     assert.equal(result.outcome, "invalid");
     assert.equal(fake.state.batch.availableKg, 100);
     assert.equal(fake.state.order.status, "pending");
-    assert.equal(fake.state.payment.status, "failed");
+    assert.equal(fake.state.payment.status, "FAILED");
   } finally {
     fake.restore();
   }

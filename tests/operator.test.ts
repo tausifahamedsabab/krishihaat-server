@@ -187,14 +187,12 @@ test("batch state machine allows only Open→Dispatched→Delivered and Open→C
   assert.throws(() => assertBatchTransition("cancelled", "open"), /cannot move/);
 });
 
-test("cancelling a batch cancels pending orders and moves paid orders/payments to refund_pending", async () => {
+test("cancelling a batch cancels pending orders and marks confirmed orders refund_pending", async () => {
   const originalFindOne = BatchModel.findOne;
   const originalFindOneAndUpdate = BatchModel.findOneAndUpdate;
   const originalOrderFind = OrderModel.find;
   const originalOrderUpdateMany = OrderModel.updateMany;
-  const originalPaymentUpdateMany = PaymentModel.updateMany;
   const orderUpdates: unknown[] = [];
-  const paymentUpdates: unknown[] = [];
 
   (BatchModel as unknown as { findOne: unknown }).findOne = () => ({
     lean: async () => fakeBatch({ status: "open" }),
@@ -210,26 +208,18 @@ test("cancelling a batch cancels pending orders and moves paid orders/payments t
     orderUpdates.push({ filter, update });
     return { modifiedCount: 1 };
   };
-  (PaymentModel as unknown as { updateMany: unknown }).updateMany = async (
-    filter: unknown,
-    update: unknown,
-  ) => {
-    paymentUpdates.push({ filter, update });
-    return { modifiedCount: 1 };
-  };
 
   try {
     const result = await transitionBatchStatus(BATCH_ID, "cancelled", OPERATOR_ID);
     assert.equal(result.status, "cancelled");
     assert.equal(orderUpdates.length, 2);
-    assert.equal(paymentUpdates.length, 1);
-    assert.match(JSON.stringify(paymentUpdates), /refund_pending/);
+    // The VALID payment record is kept; the order carries the refund state.
+    assert.match(JSON.stringify(orderUpdates), /refund_pending/);
   } finally {
     BatchModel.findOne = originalFindOne;
     BatchModel.findOneAndUpdate = originalFindOneAndUpdate;
     OrderModel.find = originalOrderFind;
     OrderModel.updateMany = originalOrderUpdateMany;
-    PaymentModel.updateMany = originalPaymentUpdateMany;
   }
 });
 

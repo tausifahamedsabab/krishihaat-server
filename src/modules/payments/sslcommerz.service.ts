@@ -139,6 +139,8 @@ export interface GatewayValidation {
   currencyType?: string;
   currencyAmount?: number;
   bankTranId?: string;
+  /** Payment method returned by SSLCommerz (e.g. bKash, VISA). */
+  cardType?: string;
 }
 
 export async function validateWithGateway(
@@ -182,6 +184,7 @@ export async function validateWithGateway(
     currencyAmount:
       payload.currency_amount !== undefined ? Number(payload.currency_amount) : undefined,
     bankTranId: typeof payload.bank_tran_id === "string" ? payload.bank_tran_id : undefined,
+    cardType: typeof payload.card_type === "string" ? payload.card_type : undefined,
   };
 }
 

@@ -40,7 +40,7 @@ interface OrderLean {
 
 interface PaymentLean {
   _id: Types.ObjectId;
-  order: Types.ObjectId;
+  orderId: Types.ObjectId;
   amount: number;
   currency: string;
   status: PaymentStatus;
@@ -141,10 +141,6 @@ async function deriveBuyerEvents(user: AuthenticatedUser): Promise<RawNotificati
       : [];
   const batchMap = new Map(batches.map((batch) => [String(batch._id), batch]));
 
-  const refundPendingOrderIds = new Set(
-    leanPayments.filter((payment) => payment.status === "refund_pending").map((payment) => String(payment.order)),
-  );
-
   const events: RawNotificationEvent[] = [];
 
   for (const order of leanOrders) {
@@ -159,7 +155,7 @@ async function deriveBuyerEvents(user: AuthenticatedUser): Promise<RawNotificati
       actionUrl: "/dashboard/user/orders",
     });
 
-    if (order.status === "cancelled" && !refundPendingOrderIds.has(String(order._id))) {
+    if (order.status === "cancelled" && order.paymentStatus !== "refund_pending") {
       events.push({
         id: `order_cancelled:${order._id}`,
         type: "order_cancelled",
@@ -171,7 +167,7 @@ async function deriveBuyerEvents(user: AuthenticatedUser): Promise<RawNotificati
       });
     }
 
-    if (order.paymentStatus === "refund_pending" && !refundPendingOrderIds.has(String(order._id))) {
+    if (order.paymentStatus === "refund_pending") {
       events.push({
         id: `order_refund_pending:${order._id}`,
         type: "order_refund_pending",
@@ -199,7 +195,7 @@ async function deriveBuyerEvents(user: AuthenticatedUser): Promise<RawNotificati
 
   for (const payment of leanPayments) {
     const amountLabel = `${payment.currency} ${payment.amount}`;
-    if (payment.status === "validated") {
+    if (payment.status === "VALID") {
       events.push({
         id: `payment_validated:${payment._id}`,
         type: "payment_validated",
@@ -209,33 +205,23 @@ async function deriveBuyerEvents(user: AuthenticatedUser): Promise<RawNotificati
         createdAt: payment.validatedAt ?? payment.updatedAt,
         actionUrl: "/dashboard/user/payments",
       });
-    } else if (payment.status === "refund_pending") {
-      events.push({
-        id: `payment_refund_pending:${payment._id}`,
-        type: "payment_refund_pending",
-        category: "payment",
-        title: "Refund pending",
-        message: `${amountLabel} was validated but fulfilment is unavailable; your payment is preserved awaiting refund processing.`,
-        createdAt: payment.updatedAt,
-        actionUrl: "/dashboard/user/payments",
-      });
-    } else if (payment.status === "failed") {
+    } else if (payment.status === "FAILED") {
       events.push({
         id: `payment_failed:${payment._id}`,
         type: "payment_failed",
         category: "payment",
         title: "Payment failed",
-        message: `Your ${amountLabel} payment attempt failed. Your order remains pending payment.`,
+        message: `Your ${amountLabel} payment attempt failed.`,
         createdAt: payment.updatedAt,
         actionUrl: "/dashboard/user/payments",
       });
-    } else if (payment.status === "cancelled") {
+    } else if (payment.status === "CANCELLED") {
       events.push({
         id: `payment_cancelled:${payment._id}`,
         type: "payment_cancelled",
         category: "payment",
         title: "Payment cancelled",
-        message: `Your ${amountLabel} payment attempt was cancelled. Your order remains pending payment.`,
+        message: `Your ${amountLabel} payment attempt was cancelled.`,
         createdAt: payment.updatedAt,
         actionUrl: "/dashboard/user/payments",
       });
@@ -265,8 +251,8 @@ async function deriveOperatorEvents(user: AuthenticatedUser): Promise<RawNotific
     .lean()) as unknown as OrderLean[];
 
   const leanPayments = (await PaymentModel.find({
-    order: { $in: leanOrders.map((order) => order._id) },
-    status: { $in: ["validated", "refund_pending", "failed"] },
+    orderId: { $in: leanOrders.map((order) => order._id) },
+    status: { $in: ["VALID", "FAILED", "CANCELLED"] },
   })
     .sort({ createdAt: -1 })
     .limit(CANDIDATE_LIMIT)
@@ -286,11 +272,22 @@ async function deriveOperatorEvents(user: AuthenticatedUser): Promise<RawNotific
       createdAt: order.createdAt,
       actionUrl: `/dashboard/operator/batches/${order.batchId}/orders`,
     });
+    if (order.paymentStatus === "refund_pending") {
+      events.push({
+        id: `order_refund_pending:${order._id}`,
+        type: "order_refund_pending",
+        category: "payment",
+        title: "Refund pending",
+        message: `A payment for ${title} is preserved awaiting refund processing.`,
+        createdAt: order.updatedAt,
+        actionUrl: `/dashboard/operator/batches/${order.batchId}/orders`,
+      });
+    }
   }
 
   for (const payment of leanPayments) {
-    const order = orderMap.get(String(payment.order));
-    if (payment.status === "validated") {
+    const order = orderMap.get(String(payment.orderId));
+    if (payment.status === "VALID") {
       events.push({
         id: `payment_validated:${payment._id}`,
         type: "payment_validated",
@@ -300,17 +297,7 @@ async function deriveOperatorEvents(user: AuthenticatedUser): Promise<RawNotific
         createdAt: payment.validatedAt ?? payment.updatedAt,
         actionUrl: order ? `/dashboard/operator/batches/${order.batchId}/orders` : "/dashboard/operator/batches",
       });
-    } else if (payment.status === "refund_pending") {
-      events.push({
-        id: `payment_refund_pending:${payment._id}`,
-        type: "payment_refund_pending",
-        category: "payment",
-        title: "Refund pending",
-        message: `${payment.currency} ${payment.amount} for your batch order is awaiting refund processing.`,
-        createdAt: payment.updatedAt,
-        actionUrl: order ? `/dashboard/operator/batches/${order.batchId}/orders` : "/dashboard/operator/batches",
-      });
-    } else if (payment.status === "failed") {
+    } else if (payment.status === "FAILED") {
       events.push({
         id: `payment_failed:${payment._id}`,
         type: "payment_failed",
@@ -340,7 +327,7 @@ async function deriveOperatorEvents(user: AuthenticatedUser): Promise<RawNotific
 }
 
 async function deriveAdminEvents(): Promise<RawNotificationEvent[]> {
-  const [pendingOperators, refundPayments, failedPayments] = await Promise.all([
+  const [pendingOperators, refundOrders, failedPayments] = await Promise.all([
     UserModel.find({
       role: "user",
       isVerified: false,
@@ -350,11 +337,12 @@ async function deriveAdminEvents(): Promise<RawNotificationEvent[]> {
       .limit(ADMIN_CANDIDATE_LIMIT)
       .select("name farmName createdAt")
       .lean(),
-    PaymentModel.find({ status: "refund_pending" })
+    OrderModel.find({ paymentStatus: "refund_pending" })
       .sort({ createdAt: -1 })
       .limit(ADMIN_CANDIDATE_LIMIT)
+      .select("totalAmount updatedAt")
       .lean(),
-    PaymentModel.find({ status: "failed" })
+    PaymentModel.find({ status: "FAILED" })
       .sort({ createdAt: -1 })
       .limit(ADMIN_CANDIDATE_LIMIT)
       .lean(),
@@ -374,14 +362,14 @@ async function deriveAdminEvents(): Promise<RawNotificationEvent[]> {
     });
   }
 
-  for (const payment of refundPayments as unknown as PaymentLean[]) {
+  for (const order of refundOrders as unknown as { _id: Types.ObjectId; totalAmount: number; updatedAt: Date }[]) {
     events.push({
-      id: `payment_refund_pending:${payment._id}`,
+      id: `order_refund_pending:${order._id}`,
       type: "payment_refund_pending",
       category: "payment",
       title: "Refund pending",
-      message: `${payment.currency} ${payment.amount} validated payment awaiting refund processing.`,
-      createdAt: payment.updatedAt,
+      message: `BDT ${order.totalAmount} validated payment awaiting refund processing.`,
+      createdAt: order.updatedAt,
       actionUrl: "/dashboard/admin/transactions",
     });
   }

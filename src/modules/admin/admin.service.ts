@@ -135,7 +135,7 @@ export async function getAdminStats(now: Date = new Date()) {
     PaymentModel.find({})
       .sort({ createdAt: -1 })
       .limit(5)
-      .populate("order", "status quantityKg totalAmount")
+      .populate("orderId", "status quantityKg totalAmount")
       .lean(),
     UserModel.find({}).sort({ createdAt: -1 }).limit(5).lean(),
   ]);

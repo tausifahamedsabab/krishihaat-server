@@ -190,13 +190,18 @@ async function main(): Promise<void> {
     });
 
     await PaymentModel.create({
-      order: order._id,
+      orderId: order._id,
+      batchId,
       user: buyerId,
       amount: totalAmount,
       currency: "BDT",
       tranId: paidOrder.tranId,
-      gatewayValidationId: `SEED-VAL-${paidOrder.tranId}`,
-      status: "validated",
+      valId: `SEED-VAL-${paidOrder.tranId}`,
+      cardType: "bKash",
+      buyerEmail: "buyer@krishihaat.demo",
+      operatorEmail: spec.operatorEmail,
+      cropName: spec.cropName,
+      status: "VALID",
       validatedAt: new Date(),
     });
     createdOrders += 1;

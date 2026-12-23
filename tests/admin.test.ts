@@ -164,12 +164,12 @@ test("listAdminPayments filters by validated status and date range", async () =>
     await listAdminPayments({
       page: 1,
       limit: 10,
-      status: "validated",
+      status: "VALID",
       dateFrom: "2026-01-01",
       dateTo: "2026-01-31",
     });
     const filter = capturedFilter as unknown as Record<string, unknown> | null;
-    assert.equal(filter?.status, "validated");
+    assert.equal(filter?.status, "VALID");
     assert.ok(filter?.createdAt);
   } finally {
     PaymentModel.find = originalFind;

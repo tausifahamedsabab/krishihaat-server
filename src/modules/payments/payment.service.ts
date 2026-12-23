@@ -25,20 +25,25 @@ interface PopulatedOrderLean {
 
 interface PaymentLean {
   _id: Types.ObjectId;
-  order: Types.ObjectId | PopulatedOrderLean;
+  orderId: Types.ObjectId | PopulatedOrderLean;
+  batchId: Types.ObjectId;
   user: Types.ObjectId;
   amount: number;
   currency: string;
   tranId?: string | null;
-  gatewayValidationId?: string | null;
+  valId?: string | null;
   status: PaymentStatus;
+  cardType?: string | null;
+  buyerEmail?: string | null;
+  operatorEmail?: string | null;
+  cropName?: string | null;
   validatedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
 
 export function serializePayment(payment: PaymentLean) {
-  const orderValue = payment.order as unknown as PopulatedOrderLean | Types.ObjectId;
+  const orderValue = payment.orderId as unknown as PopulatedOrderLean | Types.ObjectId;
   const populatedOrder =
     orderValue && typeof orderValue === "object" && "_id" in orderValue
       ? (orderValue as PopulatedOrderLean)
@@ -47,12 +52,17 @@ export function serializePayment(payment: PaymentLean) {
   return {
     id: String(payment._id),
     orderId: String(populatedOrder?._id ?? orderValue),
+    batchId: String(payment.batchId),
     orderStatus: populatedOrder?.status ?? null,
     orderQuantityKg: populatedOrder?.quantityKg ?? null,
     amount: payment.amount,
     currency: payment.currency,
     tranId: payment.tranId ?? null,
-    gatewayValidationId: payment.gatewayValidationId ?? null,
+    valId: payment.valId ?? null,
+    cardType: payment.cardType ?? null,
+    buyerEmail: payment.buyerEmail ?? null,
+    operatorEmail: payment.operatorEmail ?? null,
+    cropName: payment.cropName ?? null,
     status: payment.status,
     validatedAt: payment.validatedAt ?? null,
     createdAt: payment.createdAt,
@@ -80,7 +90,7 @@ export async function listBuyerPayments(
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(options.limit)
-      .populate("order", "status quantityKg totalAmount")
+      .populate("orderId", "status quantityKg totalAmount")
       .lean(),
   ]);
 
@@ -149,7 +159,7 @@ export async function listAdminPayments(options: {
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(options.limit)
-      .populate("order", "status quantityKg totalAmount")
+      .populate("orderId", "status quantityKg totalAmount")
       .populate("user", "name email role")
       .lean(),
   ]);
@@ -230,9 +240,12 @@ export async function initiatePaymentForOrder(
     preorderState?: string;
     allocationExpiresAt?: Date | null;
     buyerName: string;
+    buyerEmail: string;
     buyerPhone: string;
     deliveryAddress: string;
     deliveryDistrict: string;
+    operatorEmail: string;
+    cropName: string;
   } | null;
 
   if (!order) {
@@ -266,12 +279,16 @@ export async function initiatePaymentForOrder(
   const tranId = generateTranId();
 
   const payment = await PaymentModel.create({
-    order: order._id,
+    orderId: order._id,
+    batchId: order.batchId,
     user: userId,
     amount: order.totalAmount,
     currency: "BDT",
     tranId,
     status: "initiated",
+    buyerEmail: order.buyerEmail,
+    operatorEmail: order.operatorEmail,
+    cropName: order.cropName,
   });
 
   // PDF orders collection keeps the unique transaction id on the order.
@@ -309,7 +326,7 @@ export async function initiatePaymentForOrder(
   } catch (error) {
     await PaymentModel.findOneAndUpdate(
       { _id: payment._id, status: "initiated" },
-      { $set: { status: "failed" } },
+      { $set: { status: "FAILED" } },
     ).lean();
     throw error;
   }
@@ -333,6 +350,7 @@ interface CallbackOrderLean {
   batchId: Types.ObjectId;
   quantityKg: number;
   status: string;
+  paymentStatus?: string;
   orderType?: string;
   preorderState?: string;
 }
@@ -343,10 +361,7 @@ interface CallbackOrderLean {
  * the batch again. If the allocation was released meanwhile (expired),
  * the payment is preserved for refund processing instead of touching stock.
  */
-async function finalizeAllocatedPreorder(
-  order: CallbackOrderLean,
-  payment: CallbackPaymentLean,
-): Promise<GatewayOutcome> {
+async function finalizeAllocatedPreorder(order: CallbackOrderLean): Promise<GatewayOutcome> {
   const finalized = await OrderModel.findOneAndUpdate(
     { _id: order._id, status: "pending", preorderState: "allocated" },
     {
@@ -369,19 +384,18 @@ async function finalizeAllocatedPreorder(
     return "success";
   }
 
-  await PaymentModel.findOneAndUpdate(
-    { _id: payment._id, status: "validated" },
-    { $set: { status: "refund_pending" } },
+  // The allocation was lost but the money was captured: the VALID payment
+  // record is kept for refund processing (PDF Challenge 4 behavior).
+  await OrderModel.findOneAndUpdate(
+    { _id: order._id, status: { $in: ["pending", "cancelled", "failed"] } },
+    { $set: { paymentStatus: "refund_pending" } },
   ).lean();
   return "refund_pending";
 }
 
-async function attemptStockAndFinalize(
-  order: CallbackOrderLean,
-  payment: CallbackPaymentLean,
-): Promise<GatewayOutcome> {
+async function attemptStockAndFinalize(order: CallbackOrderLean): Promise<GatewayOutcome> {
   if (order.preorderState === "allocated") {
-    return finalizeAllocatedPreorder(order, payment);
+    return finalizeAllocatedPreorder(order);
   }
 
   if (order.preorderState) {
@@ -390,9 +404,9 @@ async function attemptStockAndFinalize(
     if (isPaidOrderStatus(current?.status)) {
       return "success";
     }
-    await PaymentModel.findOneAndUpdate(
-      { _id: payment._id, status: "validated" },
-      { $set: { status: "refund_pending" } },
+    await OrderModel.findOneAndUpdate(
+      { _id: order._id, status: { $in: ["pending", "cancelled", "failed"] } },
+      { $set: { paymentStatus: "refund_pending" } },
     ).lean();
     return "refund_pending";
   }
@@ -420,10 +434,6 @@ async function attemptStockAndFinalize(
     { _id: order._id, status: "pending" },
     { $set: { status: "cancelled", paymentStatus: "refund_pending" } },
   ).lean();
-  await PaymentModel.findOneAndUpdate(
-    { _id: payment._id, status: "validated" },
-    { $set: { status: "refund_pending" } },
-  ).lean();
   return "refund_pending";
 }
 
@@ -442,7 +452,7 @@ export async function processGatewayCallback(
     return { outcome: "invalid", orderId: null, tranId };
   }
 
-  const order = (await OrderModel.findById(payment.order).lean()) as CallbackOrderLean | null;
+  const order = (await OrderModel.findById(payment.orderId).lean()) as CallbackOrderLean | null;
   if (!order) {
     return { outcome: "invalid", orderId: null, tranId };
   }
@@ -450,18 +460,18 @@ export async function processGatewayCallback(
   const orderId = String(order._id);
 
   // Already-finalized payments: duplicates never re-run validation/stock.
-  if (payment.status === "refund_pending") {
-    return { outcome: "refund_pending", orderId, tranId };
-  }
-  if (payment.status === "validated" && isPaidOrderStatus(order.status)) {
+  if (payment.status === "VALID" && isPaidOrderStatus(order.status)) {
     return { outcome: "success", orderId, tranId };
+  }
+  if (order.paymentStatus === "refund_pending") {
+    return { outcome: "refund_pending", orderId, tranId };
   }
 
   if (kind === "fail" || kind === "cancel") {
     if (payment.status === "initiated") {
       await PaymentModel.findOneAndUpdate(
         { _id: payment._id, status: "initiated" },
-        { $set: { status: kind === "fail" ? "failed" : "cancelled" } },
+        { $set: { status: kind === "fail" ? "FAILED" : "CANCELLED" } },
       ).lean();
       // PDF workflow: on fail or cancel the order becomes 'failed'.
       await OrderModel.findOneAndUpdate(
@@ -472,11 +482,11 @@ export async function processGatewayCallback(
     return { outcome: kind === "fail" ? "failed" : "cancelled", orderId, tranId };
   }
 
-  // success / ipn: a validated payment whose fulfilment was interrupted
+  // success / ipn: a VALID payment whose fulfilment was interrupted
   // (order still pending) resumes at the stock step without
   // re-validating; the atomic decrement still runs at most once.
-  if (payment.status === "validated" && order.status === "pending") {
-    const outcome = await attemptStockAndFinalize(order, payment);
+  if (payment.status === "VALID" && order.status === "pending") {
+    const outcome = await attemptStockAndFinalize(order);
     return { outcome, orderId, tranId };
   }
 
@@ -501,7 +511,7 @@ export async function processGatewayCallback(
   if (!isValid) {
     await PaymentModel.findOneAndUpdate(
       { _id: payment._id, status: "initiated" },
-      { $set: { status: "failed" } },
+      { $set: { status: "FAILED" } },
     ).lean();
     return { outcome: "invalid", orderId, tranId };
   }
@@ -512,8 +522,9 @@ export async function processGatewayCallback(
     { _id: payment._id, status: "initiated" },
     {
       $set: {
-        status: "validated",
-        gatewayValidationId: validation.valId,
+        status: "VALID",
+        valId: validation.valId,
+        cardType: validation.cardType ?? null,
         validatedAt: new Date(),
       },
     },
@@ -523,20 +534,20 @@ export async function processGatewayCallback(
   if (!claimed) {
     const current = (await PaymentModel.findById(payment._id).lean()) as CallbackPaymentLean | null;
     const currentOrder = order.status === "pending" ? order : ((await OrderModel.findById(order._id).lean()) as CallbackOrderLean | null);
-    if (current?.status === "refund_pending") {
+    if (currentOrder?.paymentStatus === "refund_pending") {
       return { outcome: "refund_pending", orderId, tranId };
     }
     if (isPaidOrderStatus(currentOrder?.status)) {
       return { outcome: "success", orderId, tranId };
     }
-    if (current?.status === "validated" && currentOrder) {
-      const outcome = await attemptStockAndFinalize(currentOrder, current);
+    if (current?.status === "VALID" && currentOrder) {
+      const outcome = await attemptStockAndFinalize(currentOrder);
       return { outcome, orderId, tranId };
     }
     return { outcome: "invalid", orderId, tranId };
   }
 
-  const outcome = await attemptStockAndFinalize(order, claimed);
+  const outcome = await attemptStockAndFinalize(order);
   return { outcome, orderId, tranId };
 }
 
@@ -546,7 +557,7 @@ export async function getBuyerPaymentById(userId: string, paymentId: string) {
   }
 
   const payment = (await PaymentModel.findOne({ _id: paymentId, user: userId })
-    .populate("order", "status quantityKg totalAmount")
+    .populate("orderId", "status quantityKg totalAmount")
     .lean()) as PaymentLean | null;
 
   return payment ? serializePayment(payment) : null;

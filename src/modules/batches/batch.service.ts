@@ -521,13 +521,10 @@ async function handleBatchCancellationEffects(batchId: Types.ObjectId): Promise<
 
   if (paidOrderIds.length > 0) {
     // PDF: confirmed orders become cancelled with paymentStatus refund_pending.
+    // The VALID payment record is preserved for refund processing.
     await OrderModel.updateMany(
       { _id: { $in: paidOrderIds } },
       { $set: { status: "cancelled", paymentStatus: "refund_pending" } },
-    );
-    await PaymentModel.updateMany(
-      { order: { $in: paidOrderIds }, status: "validated" },
-      { $set: { status: "refund_pending" } },
     );
   }
 }
