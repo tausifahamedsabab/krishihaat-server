@@ -62,16 +62,27 @@ export function gatewayCallback(kind: GatewayCallbackKind) {
         return;
       }
 
-      const params = new URLSearchParams({ status: result.outcome });
+      const params = new URLSearchParams();
       if (result.orderId) params.set("orderId", result.orderId);
       if (result.tranId) params.set("tranId", result.tranId);
-      res.redirect(`${env.clientUrl}/payment/result?${params.toString()}`);
+      if (result.outcome === "refund_pending") params.set("status", "refund_pending");
+      if (result.outcome === "invalid") params.set("status", "invalid");
+
+      // PDF pages: /payment/success, /payment/fail and /payment/cancel.
+      const page =
+        result.outcome === "success" || result.outcome === "refund_pending"
+          ? "success"
+          : result.outcome === "cancelled"
+            ? "cancel"
+            : "fail";
+      const query = params.toString();
+      res.redirect(`${env.clientUrl}/payment/${page}${query ? `?${query}` : ""}`);
     } catch (error) {
       if (kind === "ipn") {
         next(error);
         return;
       }
-      res.redirect(`${env.clientUrl}/payment/result?status=failed`);
+      res.redirect(`${env.clientUrl}/payment/fail?status=failed`);
     }
   };
 }

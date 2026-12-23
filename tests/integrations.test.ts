@@ -65,7 +65,8 @@ function setupGatewayFakes(
   const state: FakeState = {
     payment: {
       _id: new mongoose.Types.ObjectId(PAYMENT_ID),
-      order: new mongoose.Types.ObjectId(ORDER_ID),
+      orderId: new mongoose.Types.ObjectId(ORDER_ID),
+      batchId: new mongoose.Types.ObjectId(BATCH_ID),
       user: new mongoose.Types.ObjectId(USER_ID),
       amount: 1260,
       currency: "BDT",
@@ -78,9 +79,11 @@ function setupGatewayFakes(
       _id: new mongoose.Types.ObjectId(ORDER_ID),
       batchId: new mongoose.Types.ObjectId(BATCH_ID),
       user: new mongoose.Types.ObjectId(USER_ID),
+      tranId: "KH-TEST-1",
       quantityKg: 10,
       totalAmount: 1260,
       status: "pending",
+      paymentStatus: "unpaid",
       ...(options.orderPreorderState ? { preorderState: options.orderPreorderState } : {}),
     },
     batch: {
@@ -94,6 +97,7 @@ function setupGatewayFakes(
     paymentFindOne: PaymentModel.findOne,
     paymentFindOneAndUpdate: PaymentModel.findOneAndUpdate,
     paymentFindById: PaymentModel.findById,
+    orderFindOne: OrderModel.findOne,
     orderFindById: OrderModel.findById,
     orderFindOneAndUpdate: OrderModel.findOneAndUpdate,
     batchFindOneAndUpdate: BatchModel.findOneAndUpdate,
@@ -104,6 +108,10 @@ function setupGatewayFakes(
   });
   (PaymentModel as unknown as { findById: unknown }).findById = () => ({
     lean: async () => state.payment,
+  });
+  (OrderModel as unknown as { findOne: unknown }).findOne = (filter: { tranId?: string }) => ({
+    lean: async () =>
+      filter.tranId === undefined || state.order.tranId === filter.tranId ? state.order : null,
   });
   (OrderModel as unknown as { findById: unknown }).findById = () => ({
     lean: async () => state.order,
@@ -119,7 +127,7 @@ function setupGatewayFakes(
     },
   });
   (OrderModel as unknown as { findOneAndUpdate: unknown }).findOneAndUpdate = (
-    filter: { status?: string | { $in: string[] }; preorderState?: string },
+    filter: { status?: string | { $in: string[] }; preorderState?: string; tranId?: string; paymentStatus?: string },
     update: { $set: Record<string, unknown> },
   ) => ({
     lean: async () => {
@@ -131,6 +139,8 @@ function setupGatewayFakes(
             : true;
       if (!statusMatches) return null;
       if (filter.preorderState && state.order.preorderState !== filter.preorderState) return null;
+      if (filter.tranId && state.order.tranId !== filter.tranId) return null;
+      if (filter.paymentStatus && state.order.paymentStatus !== filter.paymentStatus) return null;
       Object.assign(state.order, update.$set);
       return state.order;
     },
@@ -161,6 +171,7 @@ function setupGatewayFakes(
       PaymentModel.findOne = originals.paymentFindOne;
       PaymentModel.findOneAndUpdate = originals.paymentFindOneAndUpdate;
       PaymentModel.findById = originals.paymentFindById;
+      OrderModel.findOne = originals.orderFindOne;
       OrderModel.findById = originals.orderFindById;
       OrderModel.findOneAndUpdate = originals.orderFindOneAndUpdate;
       BatchModel.findOneAndUpdate = originals.batchFindOneAndUpdate;
@@ -247,6 +258,145 @@ test("validated payment with insufficient stock preserves payment and goes refun
     assert.equal(fake.state.payment.valId, "VAL-1");
   } finally {
     fake.restore();
+  }
+});
+
+test("last-kg race: two paid orders never oversell the batch", async () => {
+  const batchId = new mongoose.Types.ObjectId(BATCH_ID);
+  const orderA = {
+    _id: new mongoose.Types.ObjectId("507f1f77bcf86cd7994390a1"),
+    batchId,
+    tranId: "RACE-A",
+    quantityKg: 10,
+    totalAmount: 1260,
+    status: "pending",
+    paymentStatus: "unpaid",
+  };
+  const orderB = {
+    _id: new mongoose.Types.ObjectId("507f1f77bcf86cd7994390b2"),
+    batchId,
+    tranId: "RACE-B",
+    quantityKg: 10,
+    totalAmount: 1260,
+    status: "pending",
+    paymentStatus: "unpaid",
+  };
+  const payments: Record<string, Record<string, unknown>> = {
+    "RACE-A": {
+      _id: new mongoose.Types.ObjectId("507f1f77bcf86cd7994390c3"),
+      orderId: orderA._id,
+      amount: 1260,
+      currency: "BDT",
+      tranId: "RACE-A",
+      status: "initiated",
+    },
+    "RACE-B": {
+      _id: new mongoose.Types.ObjectId("507f1f77bcf86cd7994390d4"),
+      orderId: orderB._id,
+      amount: 1260,
+      currency: "BDT",
+      tranId: "RACE-B",
+      status: "initiated",
+    },
+  };
+  const batch = { _id: batchId, status: "open", availableKg: 10 };
+
+  const originals = {
+    orderFindOne: OrderModel.findOne,
+    orderFindById: OrderModel.findById,
+    orderUpdate: OrderModel.findOneAndUpdate,
+    paymentFindOne: PaymentModel.findOne,
+    paymentUpdate: PaymentModel.findOneAndUpdate,
+    batchUpdate: BatchModel.findOneAndUpdate,
+  };
+
+  (OrderModel as unknown as { findOne: unknown }).findOne = (filter: { tranId?: string }) => ({
+    lean: async () => [orderA, orderB].find((order) => order.tranId === filter.tranId) ?? null,
+  });
+  (OrderModel as unknown as { findById: unknown }).findById = (id: unknown) => ({
+    lean: async () => [orderA, orderB].find((order) => String(order._id) === String(id)) ?? null,
+  });
+  (PaymentModel as unknown as { findOne: unknown }).findOne = (filter: { tranId?: string }) => ({
+    lean: async () => payments[filter.tranId ?? ""] ?? null,
+  });
+  (OrderModel as unknown as { findOneAndUpdate: unknown }).findOneAndUpdate = (
+    filter: { _id: unknown; status?: string; paymentStatus?: string },
+    update: { $set: Record<string, unknown> },
+  ) => ({
+    lean: async () => {
+      const order = [orderA, orderB].find((entry) => String(entry._id) === String(filter._id));
+      if (!order) return null;
+      if (typeof filter.status === "string" && order.status !== filter.status) return null;
+      if (filter.paymentStatus && order.paymentStatus !== filter.paymentStatus) return null;
+      Object.assign(order, update.$set);
+      return order;
+    },
+  });
+  (PaymentModel as unknown as { findOneAndUpdate: unknown }).findOneAndUpdate = (
+    filter: { _id: unknown },
+    update: { $set: Record<string, unknown> },
+  ) => ({
+    lean: async () => {
+      const payment = Object.values(payments).find((entry) => String(entry._id) === String(filter._id));
+      if (!payment || payment.status !== "initiated") return null;
+      Object.assign(payment, update.$set);
+      return payment;
+    },
+  });
+  (BatchModel as unknown as { findOneAndUpdate: unknown }).findOneAndUpdate = (
+    filter: { availableKg?: { $gte: number } },
+    update: { $inc: { availableKg: number } },
+  ) => ({
+    lean: async () => {
+      if (batch.status !== "open" || batch.availableKg < (filter.availableKg?.$gte ?? 0)) return null;
+      batch.availableKg += update.$inc.availableKg;
+      return batch;
+    },
+  });
+
+  try {
+    const raceFetch = (tranId: string) =>
+      (async () =>
+        fakeResponse({
+          status: "VALID",
+          tran_id: tranId,
+          val_id: `VAL-${tranId}`,
+          amount: "1260.00",
+          currency: "BDT",
+          currency_type: "BDT",
+          currency_amount: "1260.00",
+          bank_tran_id: "BANK-1",
+        })) as unknown as typeof fetch;
+
+    const first = await processGatewayCallback(
+      "success",
+      { tran_id: "RACE-A", val_id: "VAL-RACE-A" },
+      { sslConfig, fetchImpl: raceFetch("RACE-A") },
+    );
+    const second = await processGatewayCallback(
+      "success",
+      { tran_id: "RACE-B", val_id: "VAL-RACE-B" },
+      { sslConfig, fetchImpl: raceFetch("RACE-B") },
+    );
+
+    assert.equal(first.outcome, "success");
+    assert.equal(second.outcome, "refund_pending");
+    // Exactly one order got the last kg; stock never goes negative.
+    assert.equal(batch.availableKg, 0);
+    assert.equal(orderA.status, "confirmed");
+    assert.equal(orderA.paymentStatus, "paid");
+    assert.equal(orderB.status, "cancelled");
+    assert.equal(orderB.paymentStatus, "refund_pending");
+    // Both payments were captured; the loser is kept VALID for the refund.
+    assert.equal(payments["RACE-A"].status, "VALID");
+    assert.equal(payments["RACE-B"].status, "VALID");
+  } finally {
+    OrderModel.findOne = originals.orderFindOne;
+    OrderModel.findById = originals.orderFindById;
+    OrderModel.findOneAndUpdate = originals.orderUpdate;
+    PaymentModel.findOne = originals.paymentFindOne;
+    PaymentModel.findOneAndUpdate = originals.paymentUpdate;
+    BatchModel.findOneAndUpdate = originals.batchUpdate;
   }
 });
 

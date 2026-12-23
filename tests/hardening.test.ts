@@ -240,6 +240,30 @@ test("SSLCommerz initiation timeout maps to safe 502 and does not mark payment p
   }
 });
 
+test("payment callbacks accept urlencoded POST bodies from any origin", async () => {
+  const originalFindOne = OrderModel.findOne;
+  (OrderModel as unknown as { findOne: unknown }).findOne = () => ({ lean: async () => null });
+
+  try {
+    await withServer(realApp, async (baseUrl) => {
+      const response = await fetch(`${baseUrl}/api/payments/callback/fail`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Origin: "https://gateway.sslcommerz.com",
+        },
+        body: new URLSearchParams({ tran_id: "unknown-tran" }).toString(),
+        redirect: "manual",
+      });
+      // The callback is processed (not blocked by CORS) and redirected.
+      assert.equal(response.status, 302);
+      assert.match(response.headers.get("location") ?? "", /\/payment\/fail/);
+    });
+  } finally {
+    OrderModel.findOne = originalFindOne;
+  }
+});
+
 test("SSLCommerz validation timeout returns safe 502 and leaves payment unvalidated (no stock change)", async () => {
   const sslConfig: SslCommerzConfig = {
     storeId: "teststore", storePassword: "testpass", isLive: false,
@@ -261,9 +285,11 @@ test("SSLCommerz validation timeout returns safe 502 and leaves payment unvalida
   const order = {
     _id: new mongoose.Types.ObjectId("507f1f77bcf86cd799439022"),
     batchId: new mongoose.Types.ObjectId("507f1f77bcf86cd799439033"),
+    tranId: "KH-TEST-1",
     quantityKg: 10,
     totalAmount: 1260,
     status: "pending",
+    paymentStatus: "unpaid",
   };
   const batch = { _id: new mongoose.Types.ObjectId("507f1f77bcf86cd799439033"), status: "open", availableKg: 100 };
 
@@ -271,6 +297,7 @@ test("SSLCommerz validation timeout returns safe 502 and leaves payment unvalida
     pFindOne: PaymentModel.findOne,
     pFindById: PaymentModel.findById,
     pUpdate: PaymentModel.findOneAndUpdate,
+    oFindOne: OrderModel.findOne,
     oFindById: OrderModel.findById,
     oUpdate: OrderModel.findOneAndUpdate,
     bUpdate: BatchModel.findOneAndUpdate,
@@ -278,6 +305,7 @@ test("SSLCommerz validation timeout returns safe 502 and leaves payment unvalida
 
   (PaymentModel as unknown as { findOne: unknown }).findOne = () => ({ lean: async () => ({ ...payment }) });
   (PaymentModel as unknown as { findById: unknown }).findById = () => ({ lean: async () => ({ ...payment }) });
+  (OrderModel as unknown as { findOne: unknown }).findOne = () => ({ lean: async () => ({ ...order }) });
   (OrderModel as unknown as { findById: unknown }).findById = () => ({ lean: async () => ({ ...order }) });
   let paymentUpdates = 0;
   let orderUpdates = 0;
@@ -305,6 +333,7 @@ test("SSLCommerz validation timeout returns safe 502 and leaves payment unvalida
     PaymentModel.findOne = originals.pFindOne;
     PaymentModel.findById = originals.pFindById;
     PaymentModel.findOneAndUpdate = originals.pUpdate;
+    OrderModel.findOne = originals.oFindOne;
     OrderModel.findById = originals.oFindById;
     OrderModel.findOneAndUpdate = originals.oUpdate;
     BatchModel.findOneAndUpdate = originals.bUpdate;

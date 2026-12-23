@@ -348,7 +348,9 @@ interface CallbackPaymentLean extends Omit<PaymentLean, "user"> {
 interface CallbackOrderLean {
   _id: Types.ObjectId;
   batchId: Types.ObjectId;
+  tranId?: string | null;
   quantityKg: number;
+  totalAmount: number;
   status: string;
   paymentStatus?: string;
   orderType?: string;
@@ -356,54 +358,35 @@ interface CallbackOrderLean {
 }
 
 /**
- * Finalizes payment for an allocated preorder. Its stock was already
- * reserved when the allocation was made, so paying must never decrement
- * the batch again. If the allocation was released meanwhile (expired),
- * the payment is preserved for refund processing instead of touching stock.
+ * Completes a validated payment: claims the order, records the VALID
+ * payment and performs the single atomic stock decrement.
+ *
+ * The order claim is the idempotency gate: only one callback can move the
+ * order from pending/unpaid to confirmed/paid, so repeated callbacks (or a
+ * second payment session for the same order) never decrement stock twice
+ * and never record a second VALID payment.
  */
-async function finalizeAllocatedPreorder(order: CallbackOrderLean): Promise<GatewayOutcome> {
-  const finalized = await OrderModel.findOneAndUpdate(
-    { _id: order._id, status: "pending", preorderState: "allocated" },
-    {
-      $set: {
-        status: "confirmed",
-        paymentStatus: "paid",
-        preorderState: "fulfilled",
-        allocatedAt: null,
-        allocationExpiresAt: null,
+async function fulfillValidatedPayment(
+  order: CallbackOrderLean,
+  payment: CallbackPaymentLean,
+  validation: { valId?: string; cardType?: string } = {},
+): Promise<GatewayOutcome> {
+  const isAllocatedPreorder = order.preorderState === "allocated";
+
+  if (!isAllocatedPreorder && order.preorderState) {
+    // Queued/expired preorders are not payable: keep the captured payment
+    // visible for refund processing instead of taking stock.
+    await PaymentModel.findOneAndUpdate(
+      { _id: payment._id, status: "initiated" },
+      {
+        $set: {
+          status: "VALID",
+          valId: validation.valId ?? null,
+          cardType: validation.cardType ?? null,
+          validatedAt: new Date(),
+        },
       },
-    },
-  ).lean();
-
-  if (finalized) {
-    return "success";
-  }
-
-  const current = (await OrderModel.findById(order._id).lean()) as { status?: string } | null;
-  if (current?.status === "confirmed") {
-    return "success";
-  }
-
-  // The allocation was lost but the money was captured: the VALID payment
-  // record is kept for refund processing (PDF Challenge 4 behavior).
-  await OrderModel.findOneAndUpdate(
-    { _id: order._id, status: { $in: ["pending", "cancelled", "failed"] } },
-    { $set: { paymentStatus: "refund_pending" } },
-  ).lean();
-  return "refund_pending";
-}
-
-async function attemptStockAndFinalize(order: CallbackOrderLean): Promise<GatewayOutcome> {
-  if (order.preorderState === "allocated") {
-    return finalizeAllocatedPreorder(order);
-  }
-
-  if (order.preorderState) {
-    // Queued or expired preorders can never take stock at payment time.
-    const current = (await OrderModel.findById(order._id).lean()) as { status?: string } | null;
-    if (isPaidOrderStatus(current?.status)) {
-      return "success";
-    }
+    ).lean();
     await OrderModel.findOneAndUpdate(
       { _id: order._id, status: { $in: ["pending", "cancelled", "failed"] } },
       { $set: { paymentStatus: "refund_pending" } },
@@ -411,30 +394,69 @@ async function attemptStockAndFinalize(order: CallbackOrderLean): Promise<Gatewa
     return "refund_pending";
   }
 
-  const updatedBatch = (await BatchModel.findOneAndUpdate(
+  const claimed = (await OrderModel.findOneAndUpdate(
+    isAllocatedPreorder
+      ? { _id: order._id, status: "pending", paymentStatus: "unpaid", preorderState: "allocated" }
+      : { _id: order._id, tranId: order.tranId, status: "pending", paymentStatus: "unpaid" },
     {
-      _id: order.batchId,
-      // PDF Challenge 4 uses status: 'open' for the atomic stock update.
-      status: "open",
-      availableKg: { $gte: order.quantityKg },
+      $set: isAllocatedPreorder
+        ? {
+            status: "confirmed",
+            paymentStatus: "paid",
+            preorderState: "fulfilled",
+            allocatedAt: null,
+            allocationExpiresAt: null,
+          }
+        : { status: "confirmed", paymentStatus: "paid" },
     },
-    { $inc: { availableKg: -order.quantityKg } },
     { returnDocument: "after" },
-  ).lean()) as unknown;
+  ).lean()) as CallbackOrderLean | null;
 
-  if (updatedBatch) {
-    await OrderModel.findOneAndUpdate(
-      { _id: order._id, status: "pending" },
-      { $set: { status: "confirmed", paymentStatus: "paid" } },
-    ).lean();
+  if (!claimed) {
+    const current = (await OrderModel.findById(order._id).lean()) as CallbackOrderLean | null;
+    if (isPaidOrderStatus(current?.status)) {
+      // Repeated or extra callback for an already-paid order: no-op.
+      return "success";
+    }
+    return "invalid";
+  }
+
+  // Only the callback that claimed the order records the VALID payment.
+  await PaymentModel.findOneAndUpdate(
+    { _id: payment._id, status: "initiated" },
+    {
+      $set: {
+        status: "VALID",
+        valId: validation.valId ?? null,
+        cardType: validation.cardType ?? null,
+        validatedAt: new Date(),
+      },
+    },
+  ).lean();
+
+  if (isAllocatedPreorder) {
+    // Stock was reserved at allocation time; never decrement it again.
     return "success";
   }
 
-  await OrderModel.findOneAndUpdate(
-    { _id: order._id, status: "pending" },
-    { $set: { status: "cancelled", paymentStatus: "refund_pending" } },
+  // PDF Challenge 4: one atomic conditional update, never read-modify-write.
+  const updatedBatch = await BatchModel.findOneAndUpdate(
+    { _id: order.batchId, status: "open", availableKg: { $gte: order.quantityKg } },
+    { $inc: { availableKg: -order.quantityKg } },
+    { returnDocument: "after" },
   ).lean();
-  return "refund_pending";
+
+  if (!updatedBatch) {
+    // Stock is gone but the money was captured: keep the VALID payment and
+    // mark the order for refund processing.
+    await OrderModel.findOneAndUpdate(
+      { _id: order._id, status: "confirmed" },
+      { $set: { status: "cancelled", paymentStatus: "refund_pending" } },
+    ).lean();
+    return "refund_pending";
+  }
+
+  return "success";
 }
 
 export async function processGatewayCallback(
@@ -447,107 +469,68 @@ export async function processGatewayCallback(
     return { outcome: "invalid", orderId: null, tranId: null };
   }
 
-  const payment = (await PaymentModel.findOne({ tranId }).lean()) as CallbackPaymentLean | null;
-  if (!payment) {
-    return { outcome: "invalid", orderId: null, tranId };
-  }
-
-  const order = (await OrderModel.findById(payment.orderId).lean()) as CallbackOrderLean | null;
+  // The order carries the unique transaction id (PDF orders.tranId).
+  const order = (await OrderModel.findOne({ tranId }).lean()) as CallbackOrderLean | null;
   if (!order) {
     return { outcome: "invalid", orderId: null, tranId };
   }
-
   const orderId = String(order._id);
 
-  // Already-finalized payments: duplicates never re-run validation/stock.
-  if (payment.status === "VALID" && isPaidOrderStatus(order.status)) {
+  // Already finalized: duplicates never re-run validation or stock.
+  if (isPaidOrderStatus(order.status)) {
     return { outcome: "success", orderId, tranId };
   }
-  if (order.paymentStatus === "refund_pending") {
-    return { outcome: "refund_pending", orderId, tranId };
-  }
+
+  const payment = (await PaymentModel.findOne({ tranId }).lean()) as CallbackPaymentLean | null;
 
   if (kind === "fail" || kind === "cancel") {
-    if (payment.status === "initiated") {
+    // An already paid order was returned above and is never touched.
+    await OrderModel.findOneAndUpdate(
+      { _id: order._id, status: "pending" },
+      { $set: { status: "failed" } },
+    ).lean();
+    if (payment) {
       await PaymentModel.findOneAndUpdate(
         { _id: payment._id, status: "initiated" },
         { $set: { status: kind === "fail" ? "FAILED" : "CANCELLED" } },
-      ).lean();
-      // PDF workflow: on fail or cancel the order becomes 'failed'.
-      await OrderModel.findOneAndUpdate(
-        { _id: order._id, status: "pending" },
-        { $set: { status: "failed" } },
       ).lean();
     }
     return { outcome: kind === "fail" ? "failed" : "cancelled", orderId, tranId };
   }
 
-  // success / ipn: a VALID payment whose fulfilment was interrupted
-  // (order still pending) resumes at the stock step without
-  // re-validating; the atomic decrement still runs at most once.
-  if (payment.status === "VALID" && order.status === "pending") {
-    const outcome = await attemptStockAndFinalize(order);
-    return { outcome, orderId, tranId };
-  }
-
-  if (payment.status !== "initiated") {
+  if (!payment) {
     return { outcome: "invalid", orderId, tranId };
   }
 
-  const valId = typeof body.val_id === "string" ? body.val_id : null;
-  if (!valId) {
-    return { outcome: "invalid", orderId, tranId };
-  }
-
-  const config = resolveSslConfig(deps);
-  const validation = await validateWithGateway(valId, config, deps.fetchImpl);
-
-  const isValid = evaluateValidation(validation, {
-    tranId: payment.tranId ?? tranId,
-    amount: payment.amount,
-    currency: payment.currency,
-  });
-
-  if (!isValid) {
-    await PaymentModel.findOneAndUpdate(
-      { _id: payment._id, status: "initiated" },
-      { $set: { status: "FAILED" } },
-    ).lean();
-    return { outcome: "invalid", orderId, tranId };
-  }
-
-  // Claim this payment exactly once; concurrent duplicates lose here and
-  // then only re-check the already-finalized state above.
-  const claimed = (await PaymentModel.findOneAndUpdate(
-    { _id: payment._id, status: "initiated" },
-    {
-      $set: {
-        status: "VALID",
-        valId: validation.valId,
-        cardType: validation.cardType ?? null,
-        validatedAt: new Date(),
-      },
-    },
-    { returnDocument: "after" },
-  ).lean()) as CallbackPaymentLean | null;
-
-  if (!claimed) {
-    const current = (await PaymentModel.findById(payment._id).lean()) as CallbackPaymentLean | null;
-    const currentOrder = order.status === "pending" ? order : ((await OrderModel.findById(order._id).lean()) as CallbackOrderLean | null);
-    if (currentOrder?.paymentStatus === "refund_pending") {
-      return { outcome: "refund_pending", orderId, tranId };
+  let validation: { valId?: string; cardType?: string } = {};
+  if (payment.status === "initiated") {
+    const valId = typeof body.val_id === "string" ? body.val_id : null;
+    if (!valId) {
+      return { outcome: "invalid", orderId, tranId };
     }
-    if (isPaidOrderStatus(currentOrder?.status)) {
-      return { outcome: "success", orderId, tranId };
+
+    const config = resolveSslConfig(deps);
+    const gatewayValidation = await validateWithGateway(valId, config, deps.fetchImpl);
+
+    // Check status, tran id, amount and currency against the ORDER.
+    const isValid = evaluateValidation(gatewayValidation, {
+      tranId: order.tranId ?? tranId,
+      amount: order.totalAmount,
+      currency: "BDT",
+    });
+    if (!isValid) {
+      await PaymentModel.findOneAndUpdate(
+        { _id: payment._id, status: "initiated" },
+        { $set: { status: "FAILED" } },
+      ).lean();
+      return { outcome: "invalid", orderId, tranId };
     }
-    if (current?.status === "VALID" && currentOrder) {
-      const outcome = await attemptStockAndFinalize(currentOrder);
-      return { outcome, orderId, tranId };
-    }
+    validation = { valId: gatewayValidation.valId, cardType: gatewayValidation.cardType };
+  } else if (payment.status !== "VALID") {
     return { outcome: "invalid", orderId, tranId };
   }
 
-  const outcome = await attemptStockAndFinalize(order);
+  const outcome = await fulfillValidatedPayment(order, payment, validation);
   return { outcome, orderId, tranId };
 }
 
