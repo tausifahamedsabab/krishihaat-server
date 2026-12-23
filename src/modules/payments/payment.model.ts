@@ -7,6 +7,12 @@ import mongoose, { Schema } from "mongoose";
  */
 export const PAYMENT_STATUSES = ["initiated", "VALID", "FAILED", "CANCELLED"] as const;
 
+/**
+ * Actual payment outcomes. `initiated` is only the internal pre-gateway state,
+ * so it never appears in buyer/admin histories, transaction lists or revenue.
+ */
+export const PAYMENT_OUTCOME_STATUSES = ["VALID", "FAILED", "CANCELLED"] as const;
+
 export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 
 export interface PaymentDocumentFields {

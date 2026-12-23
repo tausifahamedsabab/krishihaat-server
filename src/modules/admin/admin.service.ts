@@ -38,9 +38,9 @@ function buildDaySeries(rows: DayCountRow[], days: number, now: Date) {
 
 /**
  * Platform-wide admin statistics.
- * Revenue definition: sum of `amount` over payments whose status is
- * "validated" (server-validated by SSLCommerz). Pending, initiated, failed,
- * cancelled and refund_pending payments are excluded.
+ * Revenue definition: sum of `amount` over payments with the PDF outcome
+ * status "VALID" (server-validated by SSLCommerz). The internal `initiated`
+ * state and FAILED/CANCELLED payments are excluded.
  */
 export async function getAdminStats(now: Date = new Date()) {
   const [
@@ -85,7 +85,7 @@ export async function getAdminStats(now: Date = new Date()) {
       },
     ]),
     PaymentModel.aggregate([
-      { $match: { status: "validated" } },
+      { $match: { status: "VALID" } },
       { $group: { _id: null, validRevenue: { $sum: "$amount" }, validCount: { $sum: 1 } } },
     ]),
     OrderModel.aggregate([
@@ -114,7 +114,7 @@ export async function getAdminStats(now: Date = new Date()) {
       { $sort: { _id: 1 } },
     ]),
     PaymentModel.aggregate([
-      { $match: { status: "validated", createdAt: { $gte: windowStart } } },
+      { $match: { status: "VALID", createdAt: { $gte: windowStart } } },
       {
         $group: {
           _id: { $dateTrunc: { date: "$createdAt", unit: "day" } },
@@ -132,7 +132,7 @@ export async function getAdminStats(now: Date = new Date()) {
       .limit(5)
       .populate("batch", "title cropName district harvestDate image farmName status")
       .lean(),
-    PaymentModel.find({})
+    PaymentModel.find({ status: { $ne: "initiated" } })
       .sort({ createdAt: -1 })
       .limit(5)
       .populate("orderId", "status quantityKg totalAmount")

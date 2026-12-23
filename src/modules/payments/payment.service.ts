@@ -5,7 +5,7 @@ import { BatchModel } from "../batches/batch.model.js";
 import { OrderModel, PAID_ORDER_STATUSES } from "../orders/order.model.js";
 import { processPreorderAllocations } from "../orders/preorder.service.js";
 import { UserModel, type UserLeanDocument } from "../users/user.model.js";
-import { PAYMENT_STATUSES, PaymentModel, type PaymentStatus } from "./payment.model.js";
+import { PAYMENT_OUTCOME_STATUSES, PaymentModel, type PaymentStatus } from "./payment.model.js";
 import {
   evaluateValidation,
   generateTranId,
@@ -74,11 +74,15 @@ export async function listBuyerPayments(
   userId: string,
   options: { page: number; limit: number; status?: string },
 ) {
-  const filter: Record<string, unknown> = { user: userId };
+  const filter: Record<string, unknown> = {
+    user: userId,
+    // The pre-gateway state is internal and never appears in history.
+    status: { $ne: "initiated" },
+  };
 
   if (options.status) {
-    if (!(PAYMENT_STATUSES as readonly string[]).includes(options.status)) {
-      throw new HttpError(400, `Status must be one of: ${PAYMENT_STATUSES.join(", ")}.`);
+    if (!(PAYMENT_OUTCOME_STATUSES as readonly string[]).includes(options.status)) {
+      throw new HttpError(400, `Status must be one of: ${PAYMENT_OUTCOME_STATUSES.join(", ")}.`);
     }
     filter.status = options.status;
   }
@@ -117,11 +121,14 @@ export async function listAdminPayments(options: {
   dateFrom?: string;
   dateTo?: string;
 }) {
-  const filter: Record<string, unknown> = {};
+  const filter: Record<string, unknown> = {
+    // The pre-gateway state is internal and never appears in transactions.
+    status: { $ne: "initiated" },
+  };
 
   if (options.status) {
-    if (!(PAYMENT_STATUSES as readonly string[]).includes(options.status)) {
-      throw new HttpError(400, `Status must be one of: ${PAYMENT_STATUSES.join(", ")}.`);
+    if (!(PAYMENT_OUTCOME_STATUSES as readonly string[]).includes(options.status)) {
+      throw new HttpError(400, `Status must be one of: ${PAYMENT_OUTCOME_STATUSES.join(", ")}.`);
     }
     filter.status = options.status;
   }

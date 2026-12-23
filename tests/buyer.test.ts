@@ -624,7 +624,14 @@ test("listBuyerPayments always scopes the query to the requesting user", async (
 
   try {
     await listBuyerPayments(USER_ID, { page: 1, limit: 10 });
-    assert.equal(String((capturedFilter as unknown as Record<string, unknown> | null)?.user), USER_ID);
+    const filter = capturedFilter as unknown as Record<string, unknown> | null;
+    assert.equal(String(filter?.user), USER_ID);
+    // The internal pre-gateway state is never listed.
+    assert.deepEqual(filter?.status, { $ne: "initiated" });
+    await assert.rejects(
+      listBuyerPayments(USER_ID, { page: 1, limit: 10, status: "initiated" }),
+      /Status must be one of: VALID, FAILED, CANCELLED/,
+    );
   } finally {
     PaymentModel.find = originalFind;
     PaymentModel.countDocuments = originalCount;

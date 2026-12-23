@@ -174,6 +174,17 @@ test("listAdminPayments filters by validated status and date range", async () =>
     const filter = capturedFilter as unknown as Record<string, unknown> | null;
     assert.equal(filter?.status, "VALID");
     assert.ok(filter?.createdAt);
+
+    // Without a status the internal pre-gateway state is excluded.
+    await listAdminPayments({ page: 1, limit: 10 });
+    assert.deepEqual(
+      (capturedFilter as unknown as Record<string, unknown> | null)?.status,
+      { $ne: "initiated" },
+    );
+    await assert.rejects(
+      listAdminPayments({ page: 1, limit: 10, status: "initiated" }),
+      /Status must be one of: VALID, FAILED, CANCELLED/,
+    );
   } finally {
     PaymentModel.find = originalFind;
     PaymentModel.countDocuments = originalCount;
@@ -217,8 +228,12 @@ test("getAdminStats aggregates counts and zero-fills 14-day trends", async () =>
     return [{ _id: new Date("2026-06-15T10:00:00Z"), count: 2 }];
   };
   let paymentAggregateCalls = 0;
-  (PaymentModel as unknown as { aggregate: unknown }).aggregate = async () => {
+  const paymentMatchStatuses: unknown[] = [];
+  (PaymentModel as unknown as { aggregate: unknown }).aggregate = async (
+    pipeline: Array<{ $match?: Record<string, unknown> }>,
+  ) => {
     paymentAggregateCalls += 1;
+    paymentMatchStatuses.push(pipeline[0]?.$match?.status);
     if (paymentAggregateCalls === 1) return [{ validRevenue: 5000, validCount: 6 }];
     return [{ _id: new Date("2026-06-15T10:00:00Z"), count: 1, revenue: 500 }];
   };
@@ -235,6 +250,8 @@ test("getAdminStats aggregates counts and zero-fills 14-day trends", async () =>
     assert.equal(stats.batches.soldOut, 1);
     assert.equal(stats.revenue.validatedRevenue, 5000);
     assert.equal(stats.revenue.validatedCount, 6);
+    // Revenue only counts the PDF VALID outcome, never initiated/failed.
+    assert.deepEqual(paymentMatchStatuses, ["VALID", "VALID"]);
     assert.equal(stats.trends.ordersByDay.length, 14);
     assert.equal(stats.trends.revenueByDay.length, 14);
     assert.equal(stats.trends.ordersByDay[13]?.count, 2);
