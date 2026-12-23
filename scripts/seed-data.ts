@@ -2,7 +2,8 @@ export interface SeedCrop {
   name: string;
   category: string;
   description: string;
-  imageUrl: string;
+  image: string;
+  season: string;
 }
 
 export interface SeedUser {
@@ -20,19 +21,19 @@ export interface SeedUser {
 export const SEED_PASSWORD = "Demo1234";
 
 export const SEED_CROPS: SeedCrop[] = [
-  { name: "Himsagar Mango", category: "Fruit", description: "Rajshahi Himsagar and Amrapali mangoes, tree-ripened.", imageUrl: "/images/design/mango-crate.webp" },
-  { name: "Bombay Lychee", category: "Fruit", description: "Dinajpur Bombay lychees, fragrant and juicy.", imageUrl: "/images/design/lychee-basket.webp" },
-  { name: "Chinigura Aromatic Rice", category: "Rice & Grain", description: "Fine-grain aromatic Chinigura rice from Naogaon.", imageUrl: "/images/design/chinigura-rice-sack.webp" },
-  { name: "Sundarbans Raw Honey", category: "Honey & Dairy", description: "Raw Sundarbans forest honey, hand harvested.", imageUrl: "/images/design/sundarbans-honey-jars.webp" },
-  { name: "Padma River Hilsa", category: "Fish", description: "Premium Padma hilsa, 1kg and above.", imageUrl: "/images/design/padma-hilsa-fish.webp" },
-  { name: "Organic Potato", category: "Vegetable", description: "Freshly harvested organic potatoes from Munshiganj.", imageUrl: "/images/design/munshiganj-potatoes.webp" },
-  { name: "Bogura Dried Chili", category: "Spice", description: "Sun-dried red chilies from Bogura.", imageUrl: "/images/design/dried-chilies-market.webp" },
-  { name: "Madhupur Pineapple", category: "Fruit", description: "Sweet Madhupur pineapples, naturally ripened.", imageUrl: "/images/design/pineapple-crate.webp" },
-  { name: "Sagor Kola Banana", category: "Fruit", description: "Sweet Sagor Kola bananas from Narsingdi.", imageUrl: "/images/design/banana-basket.webp" },
-  { name: "Cauliflower", category: "Vegetable", description: "Winter cauliflower, mild and firm-headed.", imageUrl: "/images/design/cauliflower-illustration.webp" },
-  { name: "Cabbage", category: "Vegetable", description: "Winter cabbage from northern Bangladesh.", imageUrl: "/images/design/cabbage-illustration.webp" },
-  { name: "Carrot", category: "Vegetable", description: "Winter carrots, sweet and crunchy.", imageUrl: "/images/design/carrot-illustration.webp" },
-  { name: "Radish", category: "Vegetable", description: "Fresh winter radish (mula), crisp and mild.", imageUrl: "/images/design/radish-illustration.webp" },
+  { name: "Himsagar Mango", category: "Fruit", description: "Rajshahi Himsagar and Amrapali mangoes, tree-ripened.", image: "/images/design/mango-crate.webp", season: "May to July" },
+  { name: "Bombay Lychee", category: "Fruit", description: "Dinajpur Bombay lychees, fragrant and juicy.", image: "/images/design/lychee-basket.webp", season: "May to June" },
+  { name: "Chinigura Aromatic Rice", category: "Rice & Grain", description: "Fine-grain aromatic Chinigura rice from Naogaon.", image: "/images/design/chinigura-rice-sack.webp", season: "November to January" },
+  { name: "Sundarbans Raw Honey", category: "Honey & Dairy", description: "Raw Sundarbans forest honey, hand harvested.", image: "/images/design/sundarbans-honey-jars.webp", season: "March to May" },
+  { name: "Padma River Hilsa", category: "Fish", description: "Premium Padma hilsa, 1kg and above.", image: "/images/design/padma-hilsa-fish.webp", season: "August to October" },
+  { name: "Organic Potato", category: "Vegetable", description: "Freshly harvested organic potatoes from Munshiganj.", image: "/images/design/munshiganj-potatoes.webp", season: "December to February" },
+  { name: "Bogura Dried Chili", category: "Spice", description: "Sun-dried red chilies from Bogura.", image: "/images/design/dried-chilies-market.webp", season: "December to March" },
+  { name: "Madhupur Pineapple", category: "Fruit", description: "Sweet Madhupur pineapples, naturally ripened.", image: "/images/design/pineapple-crate.webp", season: "June to September" },
+  { name: "Sagor Kola Banana", category: "Fruit", description: "Sweet Sagor Kola bananas from Narsingdi.", image: "/images/design/banana-basket.webp", season: "Year-round" },
+  { name: "Cauliflower", category: "Vegetable", description: "Winter cauliflower, mild and firm-headed.", image: "/images/design/cauliflower-illustration.webp", season: "November to February" },
+  { name: "Cabbage", category: "Vegetable", description: "Winter cabbage from northern Bangladesh.", image: "/images/design/cabbage-illustration.webp", season: "November to February" },
+  { name: "Carrot", category: "Vegetable", description: "Winter carrots, sweet and crunchy.", image: "/images/design/carrot-illustration.webp", season: "November to February" },
+  { name: "Radish", category: "Vegetable", description: "Fresh winter radish (mula), crisp and mild.", image: "/images/design/radish-illustration.webp", season: "November to February" },
 ];
 
 export const SEED_USERS: SeedUser[] = [

@@ -23,7 +23,8 @@ export function serializeCrop(crop: CropLean) {
     name: crop.name,
     category: crop.category,
     description: crop.description ?? null,
-    imageUrl: crop.imageUrl ?? null,
+    image: crop.image ?? null,
+    season: crop.season ?? null,
     isActive: crop.isActive,
     createdAt: crop.createdAt,
     updatedAt: crop.updatedAt,
@@ -66,7 +67,7 @@ function validateImageUrl(value: string | undefined): string | undefined {
 }
 
 export function parseCropInput(body: Record<string, unknown>, partial = false) {
-  const input: Partial<Pick<CropDocumentFields, "name" | "category" | "description" | "imageUrl">> = {};
+  const input: Partial<Pick<CropDocumentFields, "name" | "category" | "description" | "image" | "season">> = {};
 
   if (!partial || body.name !== undefined) {
     input.name = requiredString(body, "name", 80);
@@ -80,8 +81,10 @@ export function parseCropInput(body: Record<string, unknown>, partial = false) {
   }
   const description = optionalString(body, "description", 1000);
   if (description !== undefined || !partial) input.description = description ?? null;
-  const imageUrl = validateImageUrl(optionalString(body, "imageUrl", 500));
-  if (imageUrl !== undefined || !partial) input.imageUrl = imageUrl ?? null;
+  const image = validateImageUrl(optionalString(body, "image", 500));
+  if (image !== undefined || !partial) input.image = image ?? null;
+  const season = optionalString(body, "season", 60);
+  if (season !== undefined || !partial) input.season = season ?? null;
 
   return input;
 }
@@ -105,7 +108,8 @@ export async function createCrop(body: Record<string, unknown>) {
     nameLower: normalizeCropName(name),
     category: input.category,
     description: input.description ?? undefined,
-    imageUrl: input.imageUrl ?? undefined,
+    image: input.image ?? undefined,
+    season: input.season ?? undefined,
     isActive: true,
   });
 

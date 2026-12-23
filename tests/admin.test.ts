@@ -32,8 +32,17 @@ function chain(result: unknown) {
 
 test("parseCropInput rejects invalid categories", () => {
   assert.throws(() => parseCropInput({ name: "Mango", category: "Weapons" }), /Category must be one of/);
-  const parsed = parseCropInput({ name: "  Himsagar   Mango ", category: "Fruit" });
+  // "Other" is not part of the PDF category enum.
+  assert.throws(() => parseCropInput({ name: "Mango", category: "Other" }), /Category must be one of/);
+  const parsed = parseCropInput({
+    name: "  Himsagar   Mango ",
+    category: "Fruit",
+    season: " May to July ",
+    image: "/images/design/mango-crate.webp",
+  });
   assert.equal(parsed.name, "Himsagar   Mango");
+  assert.equal(parsed.season, "May to July");
+  assert.equal(parsed.image, "/images/design/mango-crate.webp");
 });
 
 test("createCrop rejects duplicate normalized names", async () => {

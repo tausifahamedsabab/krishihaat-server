@@ -77,7 +77,8 @@ async function main(): Promise<void> {
         $set: {
           category: crop.category,
           description: crop.description,
-          imageUrl: crop.imageUrl,
+          image: crop.image,
+          season: crop.season,
           isActive: true,
         },
         $setOnInsert: { name: crop.name, nameLower },

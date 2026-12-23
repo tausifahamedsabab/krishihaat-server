@@ -7,7 +7,6 @@ export const CROP_CATEGORIES = [
   "Fish",
   "Honey & Dairy",
   "Spice",
-  "Other",
 ] as const;
 
 export type CropCategory = (typeof CROP_CATEGORIES)[number];
@@ -17,7 +16,8 @@ export interface CropDocumentFields {
   nameLower: string;
   category: string;
   description?: string | null;
-  imageUrl?: string | null;
+  image?: string | null;
+  season?: string | null;
   isActive: boolean;
 }
 
@@ -27,7 +27,8 @@ const cropSchema = new Schema<CropDocumentFields>(
     nameLower: { type: String, required: true, unique: true },
     category: { type: String, required: true, enum: CROP_CATEGORIES },
     description: { type: String, default: undefined, maxlength: 1000 },
-    imageUrl: { type: String, default: undefined },
+    image: { type: String, default: undefined },
+    season: { type: String, trim: true, maxlength: 60, default: undefined },
     isActive: { type: Boolean, required: true, default: true, index: true },
   },
   { timestamps: true },
