@@ -59,6 +59,7 @@ export function serializeBatch(batch: BatchLean) {
     // Legacy batches without listingType are interpreted as "upcoming".
     listingType: batch.listingType ?? "upcoming",
     farmName: batch.farmName,
+    operatorName: batch.operatorName ?? null,
     farmVerified: batch.farmVerified,
     image: batch.image ?? null,
     description: batch.description ?? null,
@@ -734,6 +735,7 @@ export async function getOperatorStats(operatorId: string) {
         _id: null,
         totalOrders: { $sum: 1 },
         pendingOrders: { $sum: { $cond: [{ $eq: ["$status", "pending"] }, 1, 0] } },
+        totalKgSold: { $sum: { $cond: [{ $in: ["$status", PAID_ORDER_STATUSES] }, "$quantityKg", 0] } },
         paidRevenue: { $sum: { $cond: [{ $in: ["$status", PAID_ORDER_STATUSES] }, "$totalAmount", 0] } },
       },
     },
@@ -759,6 +761,7 @@ export async function getOperatorStats(operatorId: string) {
     cancelledBatches: batchStats?.cancelledBatches ?? 0,
     totalOrders: orderStats?.totalOrders ?? 0,
     pendingOrders: orderStats?.pendingOrders ?? 0,
+    totalKgSold: orderStats?.totalKgSold ?? 0,
     paidRevenue: orderStats?.paidRevenue ?? 0,
     validatedRevenue,
     recentBatches: recentBatches.map(serializeBatch),
@@ -770,6 +773,7 @@ const PUBLIC_SORTS: Record<string, Record<string, 1 | -1>> = {
   "harvestDate:desc": { harvestDate: -1 },
   "pricePerKg:asc": { pricePerKg: 1 },
   "pricePerKg:desc": { pricePerKg: -1 },
+  "createdAt:desc": { createdAt: -1 },
 };
 
 export async function listPublicBatches(options: {
@@ -780,6 +784,8 @@ export async function listPublicBatches(options: {
   crop?: string;
   cropId?: string;
   sort?: string;
+  /** Only batches with positive available stock (home page featured lots). */
+  inStock?: boolean;
   page: number;
   limit: number;
 }) {
@@ -795,6 +801,10 @@ export async function listPublicBatches(options: {
     filter.status = options.status;
   } else {
     filter.status = { $in: ["open", "dispatched"] };
+  }
+
+  if (options.inStock && options.status !== "SoldOut") {
+    filter.availableKg = { $gt: 0 };
   }
 
   if (options.category) filter.category = options.category;

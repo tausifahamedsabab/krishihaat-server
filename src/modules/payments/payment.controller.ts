@@ -65,6 +65,7 @@ export function gatewayCallback(kind: GatewayCallbackKind) {
       const params = new URLSearchParams();
       if (result.orderId) params.set("orderId", result.orderId);
       if (result.tranId) params.set("tranId", result.tranId);
+      if (result.batchId) params.set("batchId", result.batchId);
       if (result.outcome === "refund_pending") params.set("status", "refund_pending");
       if (result.outcome === "invalid") params.set("status", "invalid");
 

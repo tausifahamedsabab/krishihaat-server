@@ -40,6 +40,7 @@ export async function listPublic(req: Request, res: Response, next: NextFunction
       crop: typeof req.query.crop === "string" ? req.query.crop : undefined,
       cropId: typeof req.query.cropId === "string" ? req.query.cropId : undefined,
       sort: typeof req.query.sort === "string" ? req.query.sort : undefined,
+      inStock: req.query.inStock === "true",
       page,
       limit,
     });

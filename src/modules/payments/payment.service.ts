@@ -463,22 +463,28 @@ export async function processGatewayCallback(
   kind: GatewayCallbackKind,
   body: Record<string, unknown>,
   deps: PaymentProcessingDeps = {},
-): Promise<{ outcome: GatewayOutcome; orderId: string | null; tranId: string | null }> {
+): Promise<{
+  outcome: GatewayOutcome;
+  orderId: string | null;
+  tranId: string | null;
+  batchId: string | null;
+}> {
   const tranId = typeof body.tran_id === "string" ? body.tran_id : null;
   if (!tranId) {
-    return { outcome: "invalid", orderId: null, tranId: null };
+    return { outcome: "invalid", orderId: null, tranId: null, batchId: null };
   }
 
   // The order carries the unique transaction id (PDF orders.tranId).
   const order = (await OrderModel.findOne({ tranId }).lean()) as CallbackOrderLean | null;
   if (!order) {
-    return { outcome: "invalid", orderId: null, tranId };
+    return { outcome: "invalid", orderId: null, tranId, batchId: null };
   }
   const orderId = String(order._id);
+  const batchId = String(order.batchId);
 
   // Already finalized: duplicates never re-run validation or stock.
   if (isPaidOrderStatus(order.status)) {
-    return { outcome: "success", orderId, tranId };
+    return { outcome: "success", orderId, tranId, batchId };
   }
 
   const payment = (await PaymentModel.findOne({ tranId }).lean()) as CallbackPaymentLean | null;
@@ -495,18 +501,18 @@ export async function processGatewayCallback(
         { $set: { status: kind === "fail" ? "FAILED" : "CANCELLED" } },
       ).lean();
     }
-    return { outcome: kind === "fail" ? "failed" : "cancelled", orderId, tranId };
+    return { outcome: kind === "fail" ? "failed" : "cancelled", orderId, tranId, batchId };
   }
 
   if (!payment) {
-    return { outcome: "invalid", orderId, tranId };
+    return { outcome: "invalid", orderId, tranId, batchId };
   }
 
   let validation: { valId?: string; cardType?: string } = {};
   if (payment.status === "initiated") {
     const valId = typeof body.val_id === "string" ? body.val_id : null;
     if (!valId) {
-      return { outcome: "invalid", orderId, tranId };
+      return { outcome: "invalid", orderId, tranId, batchId };
     }
 
     const config = resolveSslConfig(deps);
@@ -523,15 +529,15 @@ export async function processGatewayCallback(
         { _id: payment._id, status: "initiated" },
         { $set: { status: "FAILED" } },
       ).lean();
-      return { outcome: "invalid", orderId, tranId };
+      return { outcome: "invalid", orderId, tranId, batchId };
     }
     validation = { valId: gatewayValidation.valId, cardType: gatewayValidation.cardType };
   } else if (payment.status !== "VALID") {
-    return { outcome: "invalid", orderId, tranId };
+    return { outcome: "invalid", orderId, tranId, batchId };
   }
 
   const outcome = await fulfillValidatedPayment(order, payment, validation);
-  return { outcome, orderId, tranId };
+  return { outcome, orderId, tranId, batchId };
 }
 
 export async function getBuyerPaymentById(userId: string, paymentId: string) {

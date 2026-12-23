@@ -392,6 +392,7 @@ interface BuyerStatsAggregation {
   cancelledOrders: number;
   refundPendingOrders: number;
   totalPaidAmount: number;
+  totalKgPurchased: number;
 }
 
 export async function getBuyerOrderStats(userId: string) {
@@ -416,6 +417,9 @@ export async function getBuyerOrderStats(userId: string) {
         totalPaidAmount: {
           $sum: { $cond: [{ $in: ["$status", PAID_ORDER_STATUSES] }, "$totalAmount", 0] },
         },
+        totalKgPurchased: {
+          $sum: { $cond: [{ $in: ["$status", PAID_ORDER_STATUSES] }, "$quantityKg", 0] },
+        },
       },
     },
   ])) as BuyerStatsAggregation[];
@@ -434,6 +438,7 @@ export async function getBuyerOrderStats(userId: string) {
     cancelledOrders: stats?.cancelledOrders ?? 0,
     refundPendingOrders: stats?.refundPendingOrders ?? 0,
     totalPaidAmount: stats?.totalPaidAmount ?? 0,
+    totalKgPurchased: stats?.totalKgPurchased ?? 0,
     recentOrders: recentOrders.map(serializeOrder),
   };
 }
