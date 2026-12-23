@@ -99,7 +99,7 @@ export async function getAdminStats(now: Date = new Date()) {
     batchCounts.set(row._id, row.count);
   }
 
-  const soldOutBatches = await BatchModel.countDocuments({ status: "Open", availableKg: 0 });
+  const soldOutBatches = await BatchModel.countDocuments({ status: "open", availableKg: 0 });
 
   const windowStart = new Date(startOfUtcDay(now).getTime() - 13 * 86400000);
   const [orderTrendRows, revenueTrendRows] = await Promise.all([
@@ -130,7 +130,7 @@ export async function getAdminStats(now: Date = new Date()) {
     OrderModel.find({})
       .sort({ createdAt: -1 })
       .limit(5)
-      .populate("batch", "title cropName district harvestDate imageUrl farmName status")
+      .populate("batch", "title cropName district harvestDate image farmName status")
       .lean(),
     PaymentModel.find({})
       .sort({ createdAt: -1 })
@@ -155,11 +155,11 @@ export async function getAdminStats(now: Date = new Date()) {
     crops: { active: activeCrops },
     batches: {
       total: [...batchCounts.values()].reduce((sum, count) => sum + count, 0),
-      open: batchCounts.get("Open") ?? 0,
+      open: batchCounts.get("open") ?? 0,
       soldOut: soldOutBatches,
-      dispatched: batchCounts.get("Dispatched") ?? 0,
-      delivered: batchCounts.get("Delivered") ?? 0,
-      cancelled: batchCounts.get("Cancelled") ?? 0,
+      dispatched: batchCounts.get("dispatched") ?? 0,
+      delivered: batchCounts.get("delivered") ?? 0,
+      cancelled: batchCounts.get("cancelled") ?? 0,
     },
     orders: {
       total: orderStats?.totalOrders ?? 0,

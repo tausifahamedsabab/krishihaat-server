@@ -101,7 +101,7 @@ export async function createBatch(req: Request, res: Response, next: NextFunctio
     const user = requireUser(req);
     const input = parseCreateBatchInput(asRecord(req.body));
     const batch = await createBatchForOperator(
-      { id: user.id, farmName: user.farmName, name: user.name },
+      { id: user.id, farmName: user.farmName, name: user.name, email: user.email },
       input,
     );
     res.status(201).json({ success: true, message: "Harvest batch created", data: batch });

@@ -22,10 +22,10 @@ test("seed crops have unique normalized names", () => {
 
 test("seed batches cover open, sold-out, dispatched and delivered states", () => {
   const statuses = new Set(SEED_BATCHES.map((batch) => batch.status));
-  assert.ok(statuses.has("Open"));
-  assert.ok(statuses.has("Dispatched"));
-  assert.ok(statuses.has("Delivered"));
-  assert.ok(SEED_BATCHES.some((batch) => batch.status === "Open" && batch.availableKg === 0));
+  assert.ok(statuses.has("open"));
+  assert.ok(statuses.has("dispatched"));
+  assert.ok(statuses.has("delivered"));
+  assert.ok(SEED_BATCHES.some((batch) => batch.status === "open" && batch.availableKg === 0));
 });
 
 test("seed paid orders never exceed sold quantity per batch", () => {
@@ -93,14 +93,14 @@ test("each crop maps to its own appropriate image (never the potato photo for no
     const matchingBatches = SEED_BATCHES.filter((batch) => batch.cropName === cropName);
     assert.ok(matchingBatches.length > 0, `${cropName} has no seeded batch`);
     for (const batch of matchingBatches) {
-      assert.equal(batch.imageUrl, expectedImage, `${batch.title} must use ${expectedImage}`);
+      assert.equal(batch.image, expectedImage, `${batch.title} must use ${expectedImage}`);
     }
   }
 
   const potatoImage = expectedImageByCrop["Organic Potato"];
   for (const batch of SEED_BATCHES) {
-    if (batch.cropName !== "Organic Potato" && batch.imageUrl) {
-      assert.notEqual(batch.imageUrl, potatoImage, `${batch.title} must not reuse the potato image`);
+    if (batch.cropName !== "Organic Potato" && batch.image) {
+      assert.notEqual(batch.image, potatoImage, `${batch.title} must not reuse the potato image`);
     }
   }
 

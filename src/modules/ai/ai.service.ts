@@ -135,7 +135,7 @@ export async function askAssistant(
   }
   const model = deps.model ?? env.geminiModel;
 
-  const openBatches = deps.contextBatches ?? ((await BatchModel.find({ status: "Open", availableKg: { $gt: 0 } })
+  const openBatches = deps.contextBatches ?? ((await BatchModel.find({ status: "open", availableKg: { $gt: 0 } })
     .sort({ harvestDate: 1 })
     .limit(8)
     .select("title cropName category district harvestDate pricePerKg deliveryCharge minOrderKg availableKg totalKg farmName status")

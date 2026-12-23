@@ -33,7 +33,7 @@ interface PopulatedCropLean {
 }
 
 export function serializeBatch(batch: BatchLean) {
-  const cropValue = batch.crop as unknown as PopulatedCropLean | Types.ObjectId;
+  const cropValue = batch.cropId as unknown as PopulatedCropLean | Types.ObjectId;
   const populatedCrop =
     cropValue && typeof cropValue === "object" && "_id" in cropValue
       ? (cropValue as PopulatedCropLean)
@@ -60,7 +60,7 @@ export function serializeBatch(batch: BatchLean) {
     listingType: batch.listingType ?? "upcoming",
     farmName: batch.farmName,
     farmVerified: batch.farmVerified,
-    imageUrl: batch.imageUrl ?? null,
+    image: batch.image ?? null,
     description: batch.description ?? null,
     operatorId: String(
       batch.operator && typeof batch.operator === "object" && "_id" in batch.operator
@@ -171,7 +171,7 @@ export interface CreateBatchInput {
   pricePerKg: number;
   minOrderKg: number;
   deliveryCharge: number;
-  imageUrl?: string;
+  image?: string;
   listingType: BatchListingType;
 }
 
@@ -198,7 +198,7 @@ export function parseCreateBatchInput(body: Record<string, unknown>): CreateBatc
     pricePerKg: parsePositiveNumber(body, "pricePerKg"),
     minOrderKg: parseWholeKg(body, "minOrderKg"),
     deliveryCharge,
-    imageUrl: validateImageUrl(optionalString(body, "imageUrl", 500)),
+    image: validateImageUrl(optionalString(body, "image", 500)),
     listingType,
   };
 
@@ -210,7 +210,7 @@ export function parseCreateBatchInput(body: Record<string, unknown>): CreateBatc
 }
 
 export async function createBatchForOperator(
-  operator: { id: string; farmName: string | null; name: string },
+  operator: { id: string; farmName: string | null; name: string; email: string },
   input: CreateBatchInput,
 ) {
   const crop = (await CropModel.findById(input.cropId).lean()) as {
@@ -229,10 +229,12 @@ export async function createBatchForOperator(
 
   const created = await BatchModel.create({
     title: input.title,
-    crop: crop._id,
+    cropId: crop._id,
     cropName: crop.name,
     category: crop.category,
     operator: operator.id,
+    operatorName: operator.name,
+    operatorEmail: operator.email,
     farmName: operator.farmName ?? operator.name,
     farmVerified: true,
     district: input.district,
@@ -242,9 +244,9 @@ export async function createBatchForOperator(
     minOrderKg: input.minOrderKg,
     totalKg: input.totalKg,
     availableKg: input.totalKg,
-    status: "Open",
+    status: "open",
     listingType: input.listingType,
-    imageUrl: input.imageUrl,
+    image: input.image,
     description: input.description,
   });
 
@@ -254,7 +256,7 @@ export async function createBatchForOperator(
 async function findOwnBatchLean(operatorId: string, batchId: string): Promise<BatchLean | null> {
   if (!mongoose.Types.ObjectId.isValid(batchId)) return null;
   return (await BatchModel.findOne({ _id: batchId, operator: operatorId })
-    .populate("crop", CROP_POPULATE_FIELDS)
+    .populate("cropId", CROP_POPULATE_FIELDS)
     .lean()) as BatchLean | null;
 }
 
@@ -286,7 +288,7 @@ export async function listOwnBatches(
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(options.limit)
-      .populate("crop", CROP_POPULATE_FIELDS)
+      .populate("cropId", CROP_POPULATE_FIELDS)
       .lean(),
   ]);
 
@@ -310,7 +312,7 @@ export async function updateOwnBatch(
   if (!batch) {
     throw new HttpError(404, "Batch not found.");
   }
-  if (batch.status !== "Open") {
+  if (batch.status !== "open") {
     throw new HttpError(409, "Only open batches can be edited.");
   }
 
@@ -340,8 +342,8 @@ export async function updateOwnBatch(
     }
     updates.deliveryCharge = value;
   }
-  if (body.imageUrl !== undefined) {
-    updates.imageUrl = validateImageUrl(optionalString(body, "imageUrl", 500)) ?? null;
+  if (body.image !== undefined) {
+    updates.image = validateImageUrl(optionalString(body, "image", 500)) ?? null;
   }
   if (body.totalKg !== undefined) updates.totalKg = parseWholeKg(body, "totalKg");
   if (body.minOrderKg !== undefined) updates.minOrderKg = parseWholeKg(body, "minOrderKg");
@@ -354,7 +356,7 @@ export async function updateOwnBatch(
     const crop = (await CropModel.findById(cropId).lean()) as { _id: Types.ObjectId; name: string; category: string; isActive: boolean } | null;
     if (!crop) throw new HttpError(404, "Crop not found.");
     if (!crop.isActive) throw new HttpError(422, "This crop is inactive and cannot be used for a batch.");
-    updates.crop = crop._id;
+    updates.cropId = crop._id;
     updates.cropName = crop.name;
     updates.category = crop.category;
   }
@@ -380,7 +382,7 @@ export async function updateOwnBatch(
   // A quantity edit rewrites availableKg from the values read above, so it
   // is only applied when those values are still current - a concurrent sale
   // or reservation can never be overwritten.
-  const filter: Record<string, unknown> = { _id: batchId, operator: operatorId, status: "Open" };
+  const filter: Record<string, unknown> = { _id: batchId, operator: operatorId, status: "open" };
   if (updates.totalKg !== undefined) {
     filter.totalKg = batch.totalKg;
     filter.availableKg = batch.availableKg;
@@ -391,7 +393,7 @@ export async function updateOwnBatch(
     { $set: updates },
     { returnDocument: "after" },
   )
-    .populate("crop", CROP_POPULATE_FIELDS)
+    .populate("cropId", CROP_POPULATE_FIELDS)
     .lean()) as BatchLean | null;
 
   if (!updated) {
@@ -451,7 +453,7 @@ export async function addBatchStock(
     { $inc: { totalKg: quantityKg, availableKg: quantityKg } },
     { returnDocument: "after" },
   )
-    .populate("crop", CROP_POPULATE_FIELDS)
+    .populate("cropId", CROP_POPULATE_FIELDS)
     .lean()) as BatchLean | null;
 
   if (!updated) {
@@ -487,10 +489,10 @@ export async function deleteOwnBatch(operatorId: string, batchId: string): Promi
 }
 
 const ALLOWED_TRANSITIONS: Record<BatchStatus, BatchStatus[]> = {
-  Open: ["Dispatched", "Cancelled"],
-  Dispatched: ["Delivered"],
-  Delivered: [],
-  Cancelled: [],
+  open: ["dispatched", "cancelled"],
+  dispatched: ["delivered"],
+  delivered: [],
+  cancelled: [],
 };
 
 export function parseBatchStatus(value: unknown): BatchStatus {
@@ -553,22 +555,22 @@ export async function transitionBatchStatus(
     { $set: { status: targetStatus } },
     { returnDocument: "after" },
   )
-    .populate("crop", CROP_POPULATE_FIELDS)
+    .populate("cropId", CROP_POPULATE_FIELDS)
     .lean()) as BatchLean | null;
 
   if (!updated) {
     throw new HttpError(409, "Batch status was changed concurrently. Please refresh.");
   }
 
-  if (targetStatus === "Cancelled") {
+  if (targetStatus === "cancelled") {
     await handleBatchCancellationEffects(updated._id);
-  } else if (targetStatus === "Dispatched") {
+  } else if (targetStatus === "dispatched") {
     // PDF batch status table: every confirmed order follows the batch.
     await OrderModel.updateMany(
       { batch: updated._id, status: "paid" },
       { $set: { status: "dispatched" } },
     );
-  } else if (targetStatus === "Delivered") {
+  } else if (targetStatus === "delivered") {
     await OrderModel.updateMany(
       { batch: updated._id, status: "dispatched" },
       { $set: { status: "delivered" } },
@@ -706,14 +708,14 @@ export async function getOperatorStats(operatorId: string) {
         _id: null,
         totalBatches: { $sum: 1 },
         openBatches: {
-          $sum: { $cond: [{ $and: [{ $eq: ["$status", "Open"] }, { $gt: ["$availableKg", 0] }] }, 1, 0] },
+          $sum: { $cond: [{ $and: [{ $eq: ["$status", "open"] }, { $gt: ["$availableKg", 0] }] }, 1, 0] },
         },
         soldOutBatches: {
-          $sum: { $cond: [{ $and: [{ $eq: ["$status", "Open"] }, { $eq: ["$availableKg", 0] }] }, 1, 0] },
+          $sum: { $cond: [{ $and: [{ $eq: ["$status", "open"] }, { $eq: ["$availableKg", 0] }] }, 1, 0] },
         },
-        dispatchedBatches: { $sum: { $cond: [{ $eq: ["$status", "Dispatched"] }, 1, 0] } },
-        deliveredBatches: { $sum: { $cond: [{ $eq: ["$status", "Delivered"] }, 1, 0] } },
-        cancelledBatches: { $sum: { $cond: [{ $eq: ["$status", "Cancelled"] }, 1, 0] } },
+        dispatchedBatches: { $sum: { $cond: [{ $eq: ["$status", "dispatched"] }, 1, 0] } },
+        deliveredBatches: { $sum: { $cond: [{ $eq: ["$status", "delivered"] }, 1, 0] } },
+        cancelledBatches: { $sum: { $cond: [{ $eq: ["$status", "cancelled"] }, 1, 0] } },
       },
     },
   ]);
@@ -742,7 +744,7 @@ export async function getOperatorStats(operatorId: string) {
   const recentBatches = (await BatchModel.find({ operator: operatorObjectId })
     .sort({ createdAt: -1 })
     .limit(5)
-    .populate("crop", CROP_POPULATE_FIELDS)
+    .populate("cropId", CROP_POPULATE_FIELDS)
     .lean()) as unknown as BatchLean[];
 
   return {
@@ -781,7 +783,7 @@ export async function listPublicBatches(options: {
   const filter: Record<string, unknown> = {};
 
   if (options.status === "SoldOut") {
-    filter.status = "Open";
+    filter.status = "open";
     filter.availableKg = 0;
   } else if (options.status) {
     if (!(BATCH_STATUSES as readonly string[]).includes(options.status)) {
@@ -789,7 +791,7 @@ export async function listPublicBatches(options: {
     }
     filter.status = options.status;
   } else {
-    filter.status = { $in: ["Open", "Dispatched"] };
+    filter.status = { $in: ["open", "dispatched"] };
   }
 
   if (options.category) filter.category = options.category;
@@ -824,7 +826,7 @@ export async function listPublicBatches(options: {
     }
     cropClause = {
       $or: [
-        { crop: cropDoc._id },
+        { cropId: cropDoc._id },
         { cropName: { $regex: `^${escapeRegExp(cropDoc.name)}$`, $options: "i" } },
       ],
     };
@@ -855,7 +857,7 @@ export async function listPublicBatches(options: {
       .sort(sort)
       .skip(skip)
       .limit(options.limit)
-      .populate("crop", CROP_POPULATE_FIELDS)
+      .populate("cropId", CROP_POPULATE_FIELDS)
       .lean(),
   ]);
 
@@ -873,7 +875,7 @@ export async function listPublicBatches(options: {
 export async function getPublicBatchById(id: string) {
   if (!mongoose.Types.ObjectId.isValid(id)) return null;
   const batch = (await BatchModel.findById(id)
-    .populate("crop", CROP_POPULATE_FIELDS)
+    .populate("cropId", CROP_POPULATE_FIELDS)
     .lean()) as BatchLean | null;
   return batch ? serializeBatch(batch) : null;
 }
@@ -942,7 +944,7 @@ export async function listAdminBatches(options: {
 
   if (options.status) {
     if (options.status === "SoldOut") {
-      filter.status = "Open";
+      filter.status = "open";
       filter.availableKg = 0;
     } else if ((BATCH_STATUSES as readonly string[]).includes(options.status)) {
       filter.status = options.status;
@@ -956,7 +958,7 @@ export async function listAdminBatches(options: {
     if (!mongoose.Types.ObjectId.isValid(options.cropId)) {
       throw new HttpError(400, "cropId must be a valid identifier.");
     }
-    filter.crop = options.cropId;
+    filter.cropId = options.cropId;
   }
   if (options.q) {
     const pattern = escapeRegExp(options.q);
@@ -974,7 +976,7 @@ export async function listAdminBatches(options: {
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(options.limit)
-      .populate("crop", CROP_POPULATE_FIELDS)
+      .populate("cropId", CROP_POPULATE_FIELDS)
       .populate("operator", "name email farmName role isVerified")
       .lean(),
   ]);
@@ -1008,7 +1010,7 @@ export async function getAdminBatchById(id: string) {
   if (!mongoose.Types.ObjectId.isValid(id)) return null;
 
   const batch = (await BatchModel.findById(id)
-    .populate("crop", CROP_POPULATE_FIELDS)
+    .populate("cropId", CROP_POPULATE_FIELDS)
     .populate("operator", "name email farmName role isVerified")
     .lean()) as BatchLean | null;
   if (!batch) return null;

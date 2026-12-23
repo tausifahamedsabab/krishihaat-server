@@ -49,7 +49,7 @@ interface PopulatedBatchLean {
   cropName: string;
   district: string;
   harvestDate: Date;
-  imageUrl?: string | null;
+  image?: string | null;
   farmName: string;
   status: string;
 }
@@ -139,7 +139,7 @@ export function validateBatchForOrder(batch: BatchLean | null, now: Date = new D
   if (!batch) {
     throw new HttpError(404, "Harvest batch not found.");
   }
-  if (batch.status !== "Open") {
+  if (batch.status !== "open") {
     throw new HttpError(400, "This batch is not open for orders.");
   }
   if (startOfUtcDay(batch.harvestDate) < startOfUtcDay(now)) {
@@ -194,7 +194,7 @@ export function serializeOrder(order: OrderLean) {
           cropName: populatedBatch.cropName,
           district: populatedBatch.district,
           harvestDate: populatedBatch.harvestDate,
-          imageUrl: populatedBatch.imageUrl ?? null,
+          image: populatedBatch.image ?? null,
           farmName: populatedBatch.farmName,
           status: populatedBatch.status,
         }
@@ -312,7 +312,7 @@ export async function listBuyerOrders(
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(options.limit)
-      .populate("batch", "title cropName district harvestDate imageUrl farmName status")
+      .populate("batch", "title cropName district harvestDate image farmName status")
       .lean(),
   ]);
 
@@ -333,7 +333,7 @@ export async function getBuyerOrderById(userId: string, orderId: string) {
   }
 
   const order = (await OrderModel.findOne({ _id: orderId, user: userId })
-    .populate("batch", "title cropName district harvestDate imageUrl farmName status")
+    .populate("batch", "title cropName district harvestDate image farmName status")
     .lean()) as OrderLean | null;
 
   return order ? serializeOrder(order) : null;
@@ -377,7 +377,7 @@ export async function getBuyerOrderStats(userId: string) {
   const recentOrders = (await OrderModel.find(match)
     .sort({ createdAt: -1 })
     .limit(5)
-    .populate("batch", "title cropName district harvestDate imageUrl farmName status")
+    .populate("batch", "title cropName district harvestDate image farmName status")
     .lean()) as unknown as OrderLean[];
 
   return {

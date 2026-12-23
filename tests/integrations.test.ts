@@ -85,7 +85,7 @@ function setupGatewayFakes(
     },
     batch: {
       _id: new mongoose.Types.ObjectId(BATCH_ID),
-      status: "Open",
+      status: "open",
       availableKg: options.availableKg ?? 100,
     },
   };
@@ -474,7 +474,7 @@ test("listPublicBatches applies search/category/district/status filters server-s
     assert.equal(filter?.category, "Fruit");
     assert.equal(filter?.district, "Chapainawabganj");
     assert.ok(filter?.$or);
-    assert.deepEqual(filter?.status, { $in: ["Open", "Dispatched"] });
+    assert.deepEqual(filter?.status, { $in: ["open", "dispatched"] });
   } finally {
     BatchModel.find = originalFind;
     BatchModel.countDocuments = originalCount;
@@ -507,7 +507,7 @@ test("askAssistant sends DB context with a no-invention system instruction and p
         availableKg: 840,
         totalKg: 1000,
         farmName: "Barind Mango Growers",
-        status: "Open",
+        status: "open",
       },
     ]);
 

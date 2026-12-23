@@ -105,8 +105,9 @@ async function main(): Promise<void> {
     if (!cropId || !operatorId) {
       throw new Error(`Missing crop/operator seed dependency for batch "${spec.title}"`);
     }
-    const farmName =
-      SEED_USERS.find((user) => user.email === spec.operatorEmail)?.farmName ?? "Seed Farm";
+    const seedOperator = SEED_USERS.find((user) => user.email === spec.operatorEmail);
+    const farmName = seedOperator?.farmName ?? "Seed Farm";
+    const operatorName = seedOperator?.name ?? "Seed Operator";
 
     const existing = await BatchModel.findOne({ title: spec.title }).lean();
     if (existing) {
@@ -114,7 +115,7 @@ async function main(): Promise<void> {
       // Quantities, status, dates and any orders are deliberately untouched.
       await BatchModel.updateOne(
         { _id: existing._id },
-        { $set: { operator: operatorId, farmName, farmVerified: true, imageUrl: spec.imageUrl } },
+        { $set: { operator: operatorId, operatorName, operatorEmail: spec.operatorEmail, farmName, farmVerified: true, image: spec.image } },
       );
       batchIdByTitle.set(spec.title, String(existing._id));
       continue;
@@ -137,7 +138,9 @@ async function main(): Promise<void> {
       availableKg: spec.availableKg,
       status: spec.status,
       description: spec.description,
-      imageUrl: spec.imageUrl,
+      image: spec.image,
+      operatorName,
+      operatorEmail: spec.operatorEmail,
     });
     batchIdByTitle.set(spec.title, String(created._id));
   }

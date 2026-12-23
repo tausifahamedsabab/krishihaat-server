@@ -389,7 +389,7 @@ async function attemptStockAndFinalize(
     {
       _id: order.batch,
       // PDF Challenge 4 uses status: 'open' for the atomic stock update.
-      status: "Open",
+      status: "open",
       availableKg: { $gte: order.quantityKg },
     },
     { $inc: { availableKg: -order.quantityKg } },

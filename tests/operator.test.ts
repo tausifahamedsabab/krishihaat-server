@@ -56,7 +56,7 @@ function fakeBatch(overrides: Record<string, unknown> = {}) {
     minOrderKg: 5,
     totalKg: 1000,
     availableKg: 800,
-    status: "Open",
+    status: "open",
     createdAt: new Date(),
     updatedAt: new Date(),
     ...overrides,
@@ -105,7 +105,7 @@ test("createBatchForOperator rejects missing/inactive crops and sets server-owne
 
   try {
     const input = parseCreateBatchInput(validCreateBody);
-    const operator = { id: OPERATOR_ID, farmName: "Barind Mango Growers", name: "Operator" };
+    const operator = { id: OPERATOR_ID, farmName: "Barind Mango Growers", name: "Operator", email: "operator@example.com" };
 
     await assert.rejects(createBatchForOperator(operator, input), /inactive/);
 
@@ -114,7 +114,7 @@ test("createBatchForOperator rejects missing/inactive crops and sets server-owne
     });
 
     const created = await createBatchForOperator(operator, input);
-    assert.equal(created.status, "Open");
+    assert.equal(created.status, "open");
     assert.equal(created.availableKg, 1000);
     assert.equal(String((capturedDoc as unknown as Record<string, unknown> | null)?.operator), OPERATOR_ID);
     assert.equal((capturedDoc as unknown as Record<string, unknown> | null)?.availableKg, 1000);
@@ -155,7 +155,7 @@ test("updateOwnBatch rejects reducing totalKg below sold quantity and editing cl
     await assert.rejects(updateOwnBatch(OPERATOR_ID, BATCH_ID, { totalKg: 100 }), /already sold/);
 
     (BatchModel as unknown as { findOne: unknown }).findOne = () =>
-      chain(fakeBatch({ status: "Dispatched" }));
+      chain(fakeBatch({ status: "dispatched" }));
     await assert.rejects(updateOwnBatch(OPERATOR_ID, BATCH_ID, { title: "New title" }), /Only open batches/);
   } finally {
     BatchModel.findOne = originalFindOne;
@@ -179,12 +179,12 @@ test("deleteOwnBatch is blocked by pending/paid orders", async () => {
 });
 
 test("batch state machine allows only Open→Dispatched→Delivered and Open→Cancelled", () => {
-  assertBatchTransition("Open", "Dispatched");
-  assertBatchTransition("Dispatched", "Delivered");
-  assertBatchTransition("Open", "Cancelled");
-  assert.throws(() => assertBatchTransition("Open", "Delivered"), /cannot move/);
-  assert.throws(() => assertBatchTransition("Delivered", "Open"), /cannot move/);
-  assert.throws(() => assertBatchTransition("Cancelled", "Open"), /cannot move/);
+  assertBatchTransition("open", "dispatched");
+  assertBatchTransition("dispatched", "delivered");
+  assertBatchTransition("open", "cancelled");
+  assert.throws(() => assertBatchTransition("open", "delivered"), /cannot move/);
+  assert.throws(() => assertBatchTransition("delivered", "open"), /cannot move/);
+  assert.throws(() => assertBatchTransition("cancelled", "open"), /cannot move/);
 });
 
 test("cancelling a batch cancels pending orders and moves paid orders/payments to refund_pending", async () => {
@@ -197,10 +197,10 @@ test("cancelling a batch cancels pending orders and moves paid orders/payments t
   const paymentUpdates: unknown[] = [];
 
   (BatchModel as unknown as { findOne: unknown }).findOne = () => ({
-    lean: async () => fakeBatch({ status: "Open" }),
+    lean: async () => fakeBatch({ status: "open" }),
   });
   (BatchModel as unknown as { findOneAndUpdate: unknown }).findOneAndUpdate = () =>
-    chain(fakeBatch({ status: "Cancelled" }));
+    chain(fakeBatch({ status: "cancelled" }));
   (OrderModel as unknown as { find: unknown }).find = () =>
     chain([{ _id: new mongoose.Types.ObjectId("507f1f77bcf86cd799439044") }]);
   (OrderModel as unknown as { updateMany: unknown }).updateMany = async (
@@ -219,8 +219,8 @@ test("cancelling a batch cancels pending orders and moves paid orders/payments t
   };
 
   try {
-    const result = await transitionBatchStatus(BATCH_ID, "Cancelled", OPERATOR_ID);
-    assert.equal(result.status, "Cancelled");
+    const result = await transitionBatchStatus(BATCH_ID, "cancelled", OPERATOR_ID);
+    assert.equal(result.status, "cancelled");
     assert.equal(orderUpdates.length, 2);
     assert.equal(paymentUpdates.length, 1);
     assert.match(JSON.stringify(paymentUpdates), /refund_pending/);
@@ -404,10 +404,10 @@ test("dispatching and delivering a batch moves its confirmed orders along", asyn
   const updates: { filter: Record<string, unknown>; update: Record<string, unknown> }[] = [];
 
   (BatchModel as unknown as { findOne: unknown }).findOne = () => ({
-    lean: async () => fakeBatch({ status: "Open" }),
+    lean: async () => fakeBatch({ status: "open" }),
   });
   (BatchModel as unknown as { findOneAndUpdate: unknown }).findOneAndUpdate = () =>
-    chain(fakeBatch({ status: "Dispatched" }));
+    chain(fakeBatch({ status: "dispatched" }));
   (OrderModel as unknown as { updateMany: unknown }).updateMany = async (
     filter: Record<string, unknown>,
     update: Record<string, unknown>,
@@ -417,18 +417,18 @@ test("dispatching and delivering a batch moves its confirmed orders along", asyn
   };
 
   try {
-    await transitionBatchStatus(BATCH_ID, "Dispatched", OPERATOR_ID);
+    await transitionBatchStatus(BATCH_ID, "dispatched", OPERATOR_ID);
     assert.equal(String(updates[0].filter.batch), BATCH_ID);
     assert.equal(updates[0].filter.status, "paid");
     assert.deepEqual(updates[0].update, { $set: { status: "dispatched" } });
 
     (BatchModel as unknown as { findOne: unknown }).findOne = () => ({
-      lean: async () => fakeBatch({ status: "Dispatched" }),
+      lean: async () => fakeBatch({ status: "dispatched" }),
     });
     (BatchModel as unknown as { findOneAndUpdate: unknown }).findOneAndUpdate = () =>
-      chain(fakeBatch({ status: "Delivered" }));
+      chain(fakeBatch({ status: "delivered" }));
 
-    await transitionBatchStatus(BATCH_ID, "Delivered", OPERATOR_ID);
+    await transitionBatchStatus(BATCH_ID, "delivered", OPERATOR_ID);
     assert.equal(updates[1].filter.status, "dispatched");
     assert.deepEqual(updates[1].update, { $set: { status: "delivered" } });
   } finally {
@@ -547,7 +547,7 @@ test("createBatchForOperator persists listingType and legacy batches serialize a
 
   try {
     const input = parseCreateBatchInput({ ...validCreateBody, listingType: "ready", harvestDate: "2020-01-01" });
-    const operator = { id: OPERATOR_ID, farmName: "Barind Mango Growers", name: "Operator" };
+    const operator = { id: OPERATOR_ID, farmName: "Barind Mango Growers", name: "Operator", email: "operator@example.com" };
     const created = await createBatchForOperator(operator, input);
     assert.equal(created.listingType, "ready");
     assert.equal((capturedDoc as unknown as Record<string, unknown> | null)?.listingType, "ready");
@@ -642,7 +642,7 @@ test("addBatchStock adds incoming stock atomically and runs preorder allocation"
 
   (BatchModel as unknown as { findById: unknown }).findById = () => ({
     select: () => ({
-      lean: async () => ({ operator: new mongoose.Types.ObjectId(OPERATOR_ID), status: "Open" }),
+      lean: async () => ({ operator: new mongoose.Types.ObjectId(OPERATOR_ID), status: "open" }),
     }),
   });
   (BatchModel as unknown as { findOneAndUpdate: unknown }).findOneAndUpdate = (
@@ -678,7 +678,7 @@ test("addBatchStock adds incoming stock atomically and runs preorder allocation"
 
 test("addBatchStock is restricted to the batch owner and validates quantity/status", async () => {
   const originalFindById = BatchModel.findById;
-  let status = "Open";
+  let status = "open";
 
   (BatchModel as unknown as { findById: unknown }).findById = () => ({
     select: () => ({
@@ -703,7 +703,7 @@ test("addBatchStock is restricted to the batch owner and validates quantity/stat
       /whole number/,
     );
 
-    status = "Delivered";
+    status = "delivered";
     await assert.rejects(
       addBatchStock({ userId: OTHER_OPERATOR_ID, role: "operator" }, BATCH_ID, 10),
       /open or dispatched/,

@@ -1,27 +1,26 @@
 import mongoose, { Schema } from "mongoose";
 
-export const BATCH_STATUSES = ["Open", "Dispatched", "Delivered", "Cancelled"] as const;
+export const BATCH_STATUSES = ["open", "dispatched", "delivered", "cancelled"] as const;
 
 export type BatchStatus = (typeof BATCH_STATUSES)[number];
 
 /**
- * Statuses in which a batch may still accept new orders or stock arrivals.
- * Delivered and Cancelled are terminal for new orders.
+ * Statuses in which a batch may still accept stock arrivals (extra feature)
+ * or be edited. New orders are only accepted while the batch is "open".
  */
-export const BATCH_ORDERABLE_STATUSES = ["Open", "Dispatched"] as const;
+export const BATCH_ORDERABLE_STATUSES = ["open", "dispatched"] as const;
 
 export const BATCH_LISTING_TYPES = ["ready", "upcoming"] as const;
 
 export type BatchListingType = (typeof BATCH_LISTING_TYPES)[number];
 
 export interface BatchDocumentFields {
-  title: string;
-  crop: mongoose.Types.ObjectId;
+  cropId: mongoose.Types.ObjectId;
   cropName: string;
   category: string;
-  operator: mongoose.Types.ObjectId;
-  farmName: string;
-  farmVerified: boolean;
+  title: string;
+  description?: string | null;
+  image?: string | null;
   district: string;
   harvestDate: Date;
   pricePerKg: number;
@@ -30,20 +29,25 @@ export interface BatchDocumentFields {
   totalKg: number;
   availableKg: number;
   status: BatchStatus;
+  operatorName: string;
+  operatorEmail: string;
+  farmName: string;
+  createdAt: Date;
+  updatedAt: Date;
+  // Extras (not required by the assignment PDF).
+  operator: mongoose.Types.ObjectId;
+  farmVerified: boolean;
   listingType: BatchListingType;
-  imageUrl?: string | null;
-  description?: string | null;
 }
 
 const batchSchema = new Schema<BatchDocumentFields>(
   {
-    title: { type: String, required: true, trim: true, maxlength: 160 },
-    crop: { type: Schema.Types.ObjectId, ref: "Crop", required: true, index: true },
+    cropId: { type: Schema.Types.ObjectId, ref: "Crop", required: true, index: true },
     cropName: { type: String, required: true, trim: true },
     category: { type: String, required: true, trim: true },
-    operator: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
-    farmName: { type: String, required: true, trim: true },
-    farmVerified: { type: Boolean, required: true, default: false },
+    title: { type: String, required: true, trim: true, maxlength: 160 },
+    description: { type: String, default: undefined },
+    image: { type: String, default: undefined },
     district: { type: String, required: true, trim: true },
     harvestDate: { type: Date, required: true },
     pricePerKg: { type: Number, required: true, min: 0 },
@@ -53,12 +57,23 @@ const batchSchema = new Schema<BatchDocumentFields>(
     // Invariant availableKg <= totalKg is enforced by conditional atomic
     // updates in the batch/order services (never by client input).
     availableKg: { type: Number, required: true, min: 0 },
-    status: { type: String, enum: BATCH_STATUSES, required: true, default: "Open", index: true },
-    // Legacy batches without this field are treated as "upcoming"
-    // (the schema default also covers newly created documents).
+    status: {
+      type: String,
+      enum: BATCH_STATUSES,
+      required: true,
+      default: "open",
+      index: true,
+    },
+    operatorName: { type: String, required: true, trim: true },
+    operatorEmail: { type: String, required: true, trim: true, lowercase: true },
+    farmName: { type: String, required: true, trim: true },
+
+    // Extras: ownership reference used by authorization checks, and the
+    // legacy listing classification kept for compatibility.
+    operator: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    farmVerified: { type: Boolean, required: true, default: false },
+    // Legacy batches without this field are treated as "upcoming".
     listingType: { type: String, enum: BATCH_LISTING_TYPES, default: "upcoming" },
-    imageUrl: { type: String, default: undefined },
-    description: { type: String, default: undefined },
   },
   { timestamps: true },
 );

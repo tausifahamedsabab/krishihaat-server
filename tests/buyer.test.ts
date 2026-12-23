@@ -44,7 +44,7 @@ function fakeBatch(overrides: Record<string, unknown> = {}) {
     minOrderKg: 5,
     totalKg: 1000,
     availableKg: 840,
-    status: "Open",
+    status: "open",
     createdAt: new Date(),
     updatedAt: new Date(),
     ...overrides,
@@ -100,13 +100,13 @@ test("validateOrderQuantity enforces minimum and available quantity", () => {
 });
 
 test("validateBatchForOrder requires an open batch with an unpassed harvest date", () => {
-  assert.doesNotThrow(() => validateBatchForOrder(fakeBatch({ status: "Open" }) as never));
+  assert.doesNotThrow(() => validateBatchForOrder(fakeBatch({ status: "open" }) as never));
   // The harvest day itself has not "passed".
   assert.doesNotThrow(() =>
-    validateBatchForOrder(fakeBatch({ status: "Open", harvestDate: new Date() }) as never),
+    validateBatchForOrder(fakeBatch({ status: "open", harvestDate: new Date() }) as never),
   );
   // Dispatched, Delivered and Cancelled batches cannot be ordered.
-  for (const status of ["Dispatched", "Delivered", "Cancelled"]) {
+  for (const status of ["dispatched", "delivered", "cancelled"]) {
     assert.throws(() => validateBatchForOrder(fakeBatch({ status }) as never), /not open for orders/);
   }
   // A passed harvest date cannot be ordered, regardless of listingType.
@@ -273,7 +273,7 @@ test("stored order type stays a snapshot when the batch listing type changes lat
       district: "Chapainawabganj",
       harvestDate: new Date(),
       farmName: "Barind Mango Growers",
-      status: "Open",
+      status: "open",
       listingType: "upcoming", // batch reclassified after the order was placed
     },
     quantityKg: 10,
@@ -339,7 +339,7 @@ test("harvest date gates ordering even for ready batches", async () => {
 
 test("stocked batches keep quantity and terminal-status validations", async () => {
   assert.throws(
-    () => validateBatchForOrder(fakeBatch({ status: "Delivered" }) as never),
+    () => validateBatchForOrder(fakeBatch({ status: "delivered" }) as never),
     /not open for orders/,
   );
 

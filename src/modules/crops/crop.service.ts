@@ -217,7 +217,7 @@ export async function deleteCrop(id: string) {
     throw new HttpError(404, "Crop not found.");
   }
 
-  const referenced = await BatchModel.exists({ crop: id });
+  const referenced = await BatchModel.exists({ cropId: id });
   if (referenced) {
     throw new HttpError(409, "This crop is referenced by harvest batches. Deactivate it instead of deleting.");
   }

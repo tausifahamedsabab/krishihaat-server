@@ -203,9 +203,9 @@ test("getAdminStats aggregates counts and zero-fills 14-day trends", async () =>
   (CropModel as unknown as { countDocuments: unknown }).countDocuments = async () => 8;
   (BatchModel as unknown as { countDocuments: unknown }).countDocuments = async () => 1;
   (BatchModel as unknown as { aggregate: unknown }).aggregate = async () => [
-    { _id: "Open", count: 5 },
-    { _id: "Dispatched", count: 2 },
-    { _id: "Delivered", count: 3 },
+    { _id: "open", count: 5 },
+    { _id: "dispatched", count: 2 },
+    { _id: "delivered", count: 3 },
   ];
   let orderAggregateCalls = 0;
   (OrderModel as unknown as { aggregate: unknown }).aggregate = async () => {

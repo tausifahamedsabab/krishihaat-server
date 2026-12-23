@@ -183,7 +183,7 @@ async function deriveBuyerEvents(user: AuthenticatedUser): Promise<RawNotificati
     }
 
     const batch = batchMap.get(String(order.batch));
-    if (batch && batch.status !== "Open" && batch.updatedAt.getTime() >= order.createdAt.getTime()) {
+    if (batch && batch.status !== "open" && batch.updatedAt.getTime() >= order.createdAt.getTime()) {
       events.push({
         id: `order_batch_status:${order._id}:${batch.status}`,
         type: "order_batch_status",
@@ -323,7 +323,7 @@ async function deriveOperatorEvents(user: AuthenticatedUser): Promise<RawNotific
   }
 
   for (const batch of ownBatches) {
-    if (batch.status === "Open") continue;
+    if (batch.status === "open") continue;
     events.push({
       id: `batch_status:${batch._id}:${batch.status}`,
       type: "batch_status",
